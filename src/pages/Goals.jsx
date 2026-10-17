@@ -1,0 +1,544 @@
+import { useEffect, useMemo, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { scheduleSync } from '../lib/auth.js'
+import { logActivity } from '../lib/activity.js'
+
+const GOALS_KEY = 'deepsea.goals.v1'
+const TODOS_KEY = 'task-index.todos.v1'
+const TODOS_EVENT = 'deepsea:todos-changed'
+
+const PERIODS = [
+  { key: 'month', label: '月度目标', en: 'MONTHLY' },
+  { key: 'quarter', label: '季度目标', en: 'QUARTERLY' },
+  { key: 'year', label: '年度目标', en: 'YEARLY' },
+]
+
+const uid = () => crypto.randomUUID()
+
+function loadGoals() {
+  try {
+    const raw = localStorage.getItem(GOALS_KEY)
+    return raw ? JSON.parse(raw) : []
+  } catch {
+    return []
+  }
+}
+
+function loadTodos() {
+  try {
+    const raw = localStorage.getItem(TODOS_KEY)
+    return raw ? JSON.parse(raw) : []
+  } catch {
+    return []
+  }
+}
+
+/* 关键结果进度：任务联动 = 已完成关联任务占比；手动 = 0–100 */
+function krProgress(kr, todoMap) {
+  if (kr.mode === 'manual') return Math.min(100, Math.max(0, Number(kr.value) || 0))
+  const linked = (kr.taskIds || []).map((id) => todoMap.get(id)).filter(Boolean)
+  if (!linked.length) return 0
+  return Math.round((linked.filter((t) => t.done).length / linked.length) * 100)
+}
+
+/* 目标进度 = 各关键结果均值 */
+function goalProgress(goal, todoMap) {
+  if (!goal.krs.length) return 0
+  const total = goal.krs.reduce((sum, kr) => sum + krProgress(kr, todoMap), 0)
+  return Math.round(total / goal.krs.length)
+}
+
+/* ---------- 单条关键结果 ---------- */
+function KrRow({ goalId, kr, index, todoMap, todos, onPatch, onRemove }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(kr.text)
+  const [pickerOpen, setPickerOpen] = useState(false)
+
+  const pct = krProgress(kr, todoMap)
+  const linkedTodos = (kr.taskIds || [])
+    .map((id) => todoMap.get(id))
+    .filter(Boolean)
+  const doneCount = linkedTodos.filter((t) => t.done).length
+  const missingCount = (kr.taskIds || []).length - linkedTodos.length
+
+  const commitEdit = () => {
+    const text = draft.trim()
+    if (text) onPatch({ text })
+    setEditing(false)
+  }
+
+  const toggleTask = (taskId) => {
+    const set = new Set(kr.taskIds || [])
+    if (set.has(taskId)) set.delete(taskId)
+    else set.add(taskId)
+    onPatch({ taskIds: [...set] })
+  }
+
+  return (
+    <li className="gm-kr">
+      <div className="gm-kr-main">
+        <span className="gm-kr-index">KR{index + 1}</span>
+
+        {editing ? (
+          <input
+            className="gm-kr-edit"
+            value={draft}
+            autoFocus
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitEdit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitEdit()
+              if (e.key === 'Escape') setEditing(false)
+            }}
+          />
+        ) : (
+          <span className="gm-kr-text">{kr.text}</span>
+        )}
+
+        <span className="gm-kr-seg">
+          <button
+            type="button"
+            className={kr.mode === 'tasks' ? 'on' : ''}
+            onClick={() => onPatch({ mode: 'tasks' })}
+          >
+            任务联动
+          </button>
+          <button
+            type="button"
+            className={kr.mode === 'manual' ? 'on' : ''}
+            onClick={() => onPatch({ mode: 'manual', value: kr.value ?? 0 })}
+          >
+            手动
+          </button>
+        </span>
+
+        <span className="gm-kr-pct">{pct}%</span>
+
+        <span className="gm-kr-actions">
+          <button
+            type="button"
+            className="gm-icon-btn"
+            title="编辑关键结果"
+            onClick={() => {
+              setDraft(kr.text)
+              setEditing(true)
+            }}
+          >
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M11 2.5l2.5 2.5L5 13.5H2.5V11L11 2.5z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="gm-icon-btn"
+            title="删除关键结果"
+            onClick={onRemove}
+          >
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3 4h10M6.5 4V2.5h3V4M4 4l.6 9.5h6.8L12 4"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+            </svg>
+          </button>
+        </span>
+      </div>
+
+      <div className="gm-kr-track">
+        <span style={{ width: `${pct}%` }} />
+      </div>
+
+      {kr.mode === 'tasks' ? (
+        <div className="gm-kr-link">
+          <button
+            type="button"
+            className={`gm-link-btn${pickerOpen ? ' on' : ''}`}
+            onClick={() => setPickerOpen((v) => !v)}
+          >
+            {pickerOpen ? '收起任务列表' : `关联任务 — ${doneCount}/${linkedTodos.length} 项完成`}
+            <span className="gm-link-caret" aria-hidden="true">
+              {pickerOpen ? '×' : '+'}
+            </span>
+          </button>
+
+          <AnimatePresence initial={false}>
+            {pickerOpen && (
+              <motion.div
+                className="gm-picker"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <div className="gm-picker-inner">
+                  {todos.length === 0 ? (
+                    <p className="gm-picker-empty">
+                      任务清单还是空的，先去
+                      <a href="#/todos"> 添加任务</a>
+                    </p>
+                  ) : (
+                    <>
+                      {todos.map((t) => (
+                        <label
+                          key={t.id}
+                          className={`gm-pick${t.done ? ' done' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={(kr.taskIds || []).includes(t.id)}
+                            onChange={() => toggleTask(t.id)}
+                          />
+                          <span className="gm-pick-box" aria-hidden="true" />
+                          <span className="gm-pick-text">{t.text}</span>
+                          {t.done && <span className="gm-pick-tag">已完成</span>}
+                        </label>
+                      ))}
+                      {missingCount > 0 && (
+                        <p className="gm-picker-note">
+                          {missingCount} 个关联任务已从清单中删除，自动不计入进度
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      ) : (
+        <div className="gm-manual">
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            value={kr.value ?? 0}
+            aria-label="手动进度"
+            onChange={(e) => onPatch({ value: Number(e.target.value) })}
+          />
+          <span className="gm-manual-value">{kr.value ?? 0}%</span>
+        </div>
+      )}
+    </li>
+  )
+}
+
+/* ---------- 单个目标卡片 ---------- */
+function GoalCard({ goal, index, todoMap, todos, onPatch, onRemove, onAddKr, onPatchKr, onRemoveKr }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(goal.title)
+  const [krText, setKrText] = useState('')
+
+  const pct = goalProgress(goal, todoMap)
+  const done = goal.krs.length > 0 && goal.krs.every((kr) => krProgress(kr, todoMap) === 100)
+
+  const commitTitle = () => {
+    const title = draft.trim()
+    if (title) onPatch({ title })
+    setEditing(false)
+  }
+
+  const submitKr = (e) => {
+    e.preventDefault()
+    const text = krText.trim()
+    if (!text) return
+    onAddKr(text)
+    setKrText('')
+  }
+
+  return (
+    <motion.article
+      layout
+      className={`gm-card${done ? ' is-done' : ''}`}
+      initial={{ opacity: 0, y: 18 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, x: -24, transition: { duration: 0.18 } }}
+      transition={{ type: 'spring', stiffness: 300, damping: 32 }}
+    >
+      <header className="gm-card-head">
+        <span className="gm-card-num">{String(index + 1).padStart(2, '0')}</span>
+        {editing ? (
+          <input
+            className="gm-title-edit"
+            value={draft}
+            autoFocus
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitTitle()
+              if (e.key === 'Escape') setEditing(false)
+            }}
+          />
+        ) : (
+          <h3 className="gm-card-title">{goal.title}</h3>
+        )}
+        <span className="gm-card-actions">
+          {done && <span className="gm-badge">已达成 ACHIEVED</span>}
+          <button
+            type="button"
+            className="gm-icon-btn"
+            title="编辑目标"
+            onClick={() => {
+              setDraft(goal.title)
+              setEditing(true)
+            }}
+          >
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M11 2.5l2.5 2.5L5 13.5H2.5V11L11 2.5z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="gm-icon-btn gm-icon-danger"
+            title="删除目标"
+            onClick={onRemove}
+          >
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3 4h10M6.5 4V2.5h3V4M4 4l.6 9.5h6.8L12 4"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+            </svg>
+          </button>
+        </span>
+      </header>
+
+      <div className="gm-progress">
+        <div className="gm-bar">
+          <motion.span
+            animate={{ width: `${pct}%` }}
+            transition={{ type: 'spring', stiffness: 120, damping: 24 }}
+          />
+        </div>
+        <span className="gm-pct">{pct}%</span>
+      </div>
+
+      {goal.krs.length > 0 ? (
+        <ul className="gm-krs">
+          {goal.krs.map((kr, i) => (
+            <KrRow
+              key={kr.id}
+              goalId={goal.id}
+              kr={kr}
+              index={i}
+              todoMap={todoMap}
+              todos={todos}
+              onPatch={(patch) => onPatchKr(kr.id, patch)}
+              onRemove={() => onRemoveKr(kr.id)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="gm-no-kr">还没有关键结果 — 用可衡量的结果拆解这个目标</p>
+      )}
+
+      <form className="gm-kr-add" onSubmit={submitKr}>
+        <span className="gm-kr-add-tag">+ KR</span>
+        <input
+          value={krText}
+          onChange={(e) => setKrText(e.target.value)}
+          placeholder="添加关键结果，回车确认"
+          maxLength={120}
+        />
+      </form>
+    </motion.article>
+  )
+}
+
+/* ---------- 页面 ---------- */
+function Goals() {
+  const [goals, setGoals] = useState(loadGoals)
+  const [todos, setTodos] = useState(loadTodos)
+  const [period, setPeriod] = useState('month')
+  const [goalText, setGoalText] = useState('')
+
+  useEffect(() => {
+    const raw = JSON.stringify(goals)
+    localStorage.setItem(GOALS_KEY, raw)
+    scheduleSync(GOALS_KEY, raw)
+  }, [goals])
+
+  useEffect(() => {
+    const sync = () => setTodos(loadTodos())
+    window.addEventListener(TODOS_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(TODOS_EVENT, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [])
+
+  const todoMap = useMemo(() => new Map(todos.map((t) => [t.id, t])), [todos])
+
+  const periodGoals = useMemo(
+    () => goals.filter((g) => g.period === period),
+    [goals, period],
+  )
+
+  const stats = useMemo(() => {
+    if (!periodGoals.length) return { count: 0, avg: 0, done: 0 }
+    const pcts = periodGoals.map((g) => goalProgress(g, todoMap))
+    return {
+      count: periodGoals.length,
+      avg: Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length),
+      done: periodGoals.filter(
+        (g) => g.krs.length > 0 && g.krs.every((kr) => krProgress(kr, todoMap) === 100),
+      ).length,
+    }
+  }, [periodGoals, todoMap])
+
+  const addGoal = (e) => {
+    e.preventDefault()
+    const title = goalText.trim()
+    if (!title) return
+    setGoals((prev) => [
+      ...prev,
+      { id: uid(), period, title, created: Date.now(), krs: [] },
+    ])
+    setGoalText('')
+    logActivity('goal_add', title)
+  }
+
+  const patchGoal = (id, patch) =>
+    setGoals((prev) => prev.map((g) => (g.id === id ? { ...g, ...patch } : g)))
+
+  const removeGoal = (id) =>
+    setGoals((prev) => prev.filter((g) => g.id !== id))
+
+  const addKr = (goalId, text) =>
+    setGoals((prev) =>
+      prev.map((g) =>
+        g.id === goalId
+          ? {
+              ...g,
+              krs: [
+                ...g.krs,
+                { id: uid(), text, mode: 'tasks', taskIds: [], value: 0 },
+              ],
+            }
+          : g,
+      ),
+    )
+
+  const patchKr = (goalId, krId, patch) =>
+    setGoals((prev) =>
+      prev.map((g) =>
+        g.id === goalId
+          ? {
+              ...g,
+              krs: g.krs.map((kr) => (kr.id === krId ? { ...kr, ...patch } : kr)),
+            }
+          : g,
+      ),
+    )
+
+  const removeKr = (goalId, krId) =>
+    setGoals((prev) =>
+      prev.map((g) =>
+        g.id === goalId ? { ...g, krs: g.krs.filter((kr) => kr.id !== krId) } : g,
+      ),
+    )
+
+  const activePeriod = PERIODS.find((p) => p.key === period)
+
+  return (
+    <div className="gm">
+      <header className="gm-head">
+        <p className="gm-caption">目标管理 / GOALS</p>
+        <h1 className="gm-title">
+          目标管理<span className="accent">。</span>
+        </h1>
+        <p className="gm-sub">
+          设定月度、季度与年度目标，用关键结果（KR）拆解为可衡量的进度。
+        </p>
+        <p className="gm-sub">
+          关键结果可与任务清单联动 —— 在清单里勾选完成的任务，会自动推进对应目标。
+        </p>
+      </header>
+
+      <div className="gm-tabs" role="tablist" aria-label="目标周期">
+        {PERIODS.map((p) => {
+          const n = goals.filter((g) => g.period === p.key).length
+          return (
+            <button
+              key={p.key}
+              role="tab"
+              aria-selected={period === p.key}
+              className={`gm-tab${period === p.key ? ' on' : ''}`}
+              onClick={() => setPeriod(p.key)}
+            >
+              <span className="gm-tab-label">{p.label}</span>
+              <span className="gm-tab-en">{p.en}</span>
+              <span className="gm-tab-count">{String(n).padStart(2, '0')}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="gm-stats">
+        <div className="gm-stat">
+          <span className="gm-stat-num">{String(stats.count).padStart(2, '0')}</span>
+          <span className="gm-stat-label">本周期目标</span>
+        </div>
+        <div className="gm-stat">
+          <span className="gm-stat-num">{stats.avg}%</span>
+          <span className="gm-stat-label">平均完成度</span>
+        </div>
+        <div className="gm-stat">
+          <span className="gm-stat-num">{String(stats.done).padStart(2, '0')}</span>
+          <span className="gm-stat-label">已达成</span>
+        </div>
+      </div>
+
+      <form className="gm-add" onSubmit={addGoal}>
+        <span className="gm-add-tag">{activePeriod.en}</span>
+        <input
+          value={goalText}
+          onChange={(e) => setGoalText(e.target.value)}
+          placeholder={`设定一个${activePeriod.label}，回车创建`}
+          maxLength={80}
+        />
+        <button type="submit">新建目标</button>
+      </form>
+
+      {periodGoals.length === 0 ? (
+        <div className="gm-empty">
+          <span className="gm-empty-num">00</span>
+          <p className="gm-empty-text">还没有{activePeriod.label}</p>
+          <span className="gm-empty-hint">NO GOALS — ADD ONE ABOVE</span>
+        </div>
+      ) : (
+        <div className="gm-list">
+          <AnimatePresence initial={false}>
+            {periodGoals.map((goal, i) => (
+              <GoalCard
+                key={goal.id}
+                goal={goal}
+                index={i}
+                todoMap={todoMap}
+                todos={todos}
+                onPatch={(patch) => patchGoal(goal.id, patch)}
+                onRemove={() => removeGoal(goal.id)}
+                onAddKr={(text) => addKr(goal.id, text)}
+                onPatchKr={(krId, patch) => patchKr(goal.id, krId, patch)}
+                onRemoveKr={(krId) => removeKr(goal.id, krId)}
+              />
+            ))}
+          </AnimatePresence>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default Goals

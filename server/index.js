@@ -1,0 +1,560 @@
+/**
+ * 深海工作区 — 零依赖后端服务（node:http + node:sqlite）。
+ *
+ * 职责：
+ *  1. 账户 API：注册 / 登录 / 登出 / 当前用户
+ *  2. 个人数据 API：按登录用户读写任务清单、目标、番茄统计（JSON）
+ *  3. 生产模式下托管 dist/ 构建产物（单端口部署，SPA 回退到 index.html）
+ *
+ * 开发模式：前端 Vite (5173) 通过 /api 代理到本服务 (3001)。
+ */
+import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { dirname, extname, join, normalize } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { db, stmts, purgeExpiredSessions } from './db.js'
+import {
+  createSession,
+  hashPassword,
+  publicUser,
+  resolveSession,
+  verifyPassword,
+} from './auth.js'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const DIST_DIR = join(__dirname, '..', 'dist')
+const PORT = process.env.PORT ? Number(process.env.PORT) : 3001
+
+/** 允许同步的个人数据键白名单，避免接口被当作任意 KV 存储 */
+const DATA_KEYS = new Set([
+  'task-index.todos.v1',
+  'deepsea.goals.v1',
+  'task-index.pomodoro.v1',
+  'deepsea.schedule.v1',
+  'deepsea.calendar.v1',
+  'deepsea.activity.v1',
+])
+
+const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/* ---------- 小工具 ---------- */
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  })
+  res.end(payload)
+}
+
+/** 读取并解析 JSON 请求体（限制 1MB） */
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > 1_000_000) {
+        reject(Object.assign(new Error('payload too large'), { status: 413 }))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (chunks.length === 0) return resolve({})
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        reject(Object.assign(new Error('invalid json'), { status: 400 }))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** 从 Authorization 头解析 Bearer 令牌并返回会话用户 */
+function authenticate(req) {
+  const header = req.headers.authorization ?? ''
+  const match = /^Bearer (.+)$/.exec(header)
+  const session = resolveSession(match?.[1])
+  if (!session) return null
+  return {
+    token: match[1],
+    userId: session.user_id,
+  }
+}
+
+/* ---------- 业务处理 ---------- */
+
+async function handleRegister(req, res) {
+  const body = await readJsonBody(req)
+  const username = String(body.username ?? '').trim()
+  const password = String(body.password ?? '')
+  const email = String(body.email ?? '').trim()
+
+  // 入参校验
+  if (!USERNAME_RE.test(username)) {
+    return sendJson(res, 400, { error: '账户名为 3–20 位字母、数字或下划线' })
+  }
+  if (password.length < 6 || password.length > 64) {
+    return sendJson(res, 400, { error: '密码长度需为 6–64 位' })
+  }
+  if (email && !EMAIL_RE.test(email)) {
+    return sendJson(res, 400, { error: '邮箱格式不正确' })
+  }
+  if (stmts.findByUsername.get(username)) {
+    return sendJson(res, 409, { error: '该账户名已被注册' })
+  }
+  if (email && stmts.findByEmail.get(email)) {
+    return sendJson(res, 409, { error: '该邮箱已被注册' })
+  }
+
+  const { salt, hash } = hashPassword(password)
+  const info = stmts.insertUser.run(username, email || null, hash, salt, Date.now())
+  const userId = Number(info.lastInsertRowid)
+  const { token } = createSession(userId)
+  const user = stmts.findByUsername.get(username)
+
+  return sendJson(res, 201, { token, user: publicUser(user) })
+}
+
+async function handleLogin(req, res) {
+  const body = await readJsonBody(req)
+  const account = String(body.account ?? '').trim()
+  const password = String(body.password ?? '')
+
+  if (!account || !password) {
+    return sendJson(res, 400, { error: '请输入账户和密码' })
+  }
+
+  // 账户名或邮箱均可登录；邮箱大小写不敏感
+  const user =
+    stmts.findByAccount.get(account, account) ??
+    stmts.findByAccount.get(account, account.toLowerCase())
+
+  if (!user || !verifyPassword(password, user)) {
+    return sendJson(res, 401, { error: '账户或密码错误' })
+  }
+
+  const { token } = createSession(user.id)
+  return sendJson(res, 200, { token, user: publicUser(user) })
+}
+
+function handleLogout(req, res) {
+  const auth = authenticate(req)
+  if (auth) stmts.deleteSession.run(auth.token)
+  return sendJson(res, 200, { ok: true })
+}
+
+function handleMe(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const user = getUserById.get(auth.userId)
+  if (!user) return sendJson(res, 401, { error: '用户不存在' })
+  return sendJson(res, 200, { user: publicUser(user) })
+}
+
+// users 表按主键查询
+const getUserById = db.prepare('SELECT * FROM users WHERE id = ?')
+// 邮箱唯一性检查（排除自身，用于换绑场景）
+const findOtherByEmail = db.prepare('SELECT * FROM users WHERE email = ? AND id != ?')
+const updateUserProfile = db.prepare(
+  'UPDATE users SET display_name = ?, email = ?, avatar = ? WHERE id = ?',
+)
+const updateUserPassword = db.prepare(
+  'UPDATE users SET password_hash = ?, salt = ? WHERE id = ?',
+)
+
+/**
+ * PATCH /api/me — 更新个人资料。
+ * 可选字段：displayName（昵称）、email（''解绑）、avatar（data URL）、
+ * oldPassword + newPassword（修改密码，两者必须同时提供）。
+ */
+async function handlePatchMe(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+
+  const user = getUserById.get(auth.userId)
+  if (!user) return sendJson(res, 401, { error: '用户不存在' })
+
+  const body = await readJsonBody(req)
+  let { displayName = null, email = null, avatar = null } = body
+  const { oldPassword = null, newPassword = null } = body
+
+  const next = {
+    displayName: user.display_name,
+    email: user.email,
+    avatar: user.avatar,
+    salt: user.salt,
+    hash: user.password_hash,
+  }
+
+  if (displayName !== null) {
+    displayName = String(displayName).trim()
+    if (!displayName || displayName.length > 20) {
+      return sendJson(res, 400, { error: '昵称长度需为 1–20 个字符' })
+    }
+    next.displayName = displayName
+  }
+
+  if (email !== null) {
+    email = String(email).trim()
+    if (email) {
+      if (!EMAIL_RE.test(email)) return sendJson(res, 400, { error: '邮箱格式不正确' })
+      if (findOtherByEmail.get(email, user.id)) {
+        return sendJson(res, 409, { error: '该邮箱已被其他账户绑定' })
+      }
+      next.email = email
+    } else {
+      next.email = null // 主动解绑
+    }
+  }
+
+  if (avatar !== null) {
+    avatar = String(avatar)
+    if (avatar) {
+      if (!/^data:image\/(png|jpe?g|webp|gif);base64,/.test(avatar)) {
+        return sendJson(res, 400, { error: '头像格式不支持' })
+      }
+      // 压缩后的头像体积很小；这里仅作兜底限制
+      if (avatar.length > 600_000) {
+        return sendJson(res, 413, { error: '头像过大，请使用更小的图片' })
+      }
+    }
+    next.avatar = avatar || null
+  }
+
+  if (oldPassword !== null || newPassword !== null) {
+    if (!oldPassword || !newPassword) {
+      return sendJson(res, 400, { error: '修改密码需要提供原密码和新密码' })
+    }
+    if (!verifyPassword(String(oldPassword), user)) {
+      return sendJson(res, 400, { error: '原密码不正确' })
+    }
+    if (String(newPassword).length < 6 || String(newPassword).length > 64) {
+      return sendJson(res, 400, { error: '新密码长度需为 6–64 位' })
+    }
+    const { salt, hash } = hashPassword(String(newPassword))
+    next.salt = salt
+    next.hash = hash
+  }
+
+  updateUserProfile.run(next.displayName, next.email, next.avatar, user.id)
+  if (next.salt !== user.salt) {
+    updateUserPassword.run(next.hash, next.salt, user.id)
+  }
+
+  return sendJson(res, 200, { user: publicUser(getUserById.get(user.id)) })
+}
+
+/** GET /api/data — 拉取当前用户全部个人数据，返回 { key: value } */
+function handleGetData(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const rows = stmts.getAllData.all(auth.userId)
+  const result = {}
+  for (const { key, value } of rows) {
+    result[key] = value
+  }
+  return sendJson(res, 200, { data: result })
+}
+
+/** PUT /api/data — 写单个数据键，body: { key, value } */
+async function handlePutData(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const body = await readJsonBody(req)
+  const key = String(body.key ?? '')
+  const value = typeof body.value === 'string' ? body.value : JSON.stringify(body.value ?? '')
+
+  if (!DATA_KEYS.has(key)) {
+    return sendJson(res, 400, { error: '未知的数据键' })
+  }
+  if (value.length > 2_000_000) {
+    return sendJson(res, 413, { error: '数据过大' })
+  }
+
+  stmts.upsertData.run(auth.userId, key, value, Date.now())
+  projectToStructured(auth.userId, key, value)
+  return sendJson(res, 200, { ok: true })
+}
+
+/* ---------- 结构化投影：把 JSON 负载写入关系表 ---------- */
+
+function projectToStructured(userId, key, value) {
+  try {
+    const parsed = JSON.parse(value || 'null')
+    const now = Date.now()
+
+    if (key === 'task-index.todos.v1' && Array.isArray(parsed)) {
+      db.exec('BEGIN')
+      try {
+        stmts.deleteUserTodos.run(userId)
+        parsed.forEach((todo, index) => {
+          if (!todo?.id) return
+          stmts.insertTodo.run(
+            userId,
+            String(todo.id),
+            String(todo.text ?? ''),
+            todo.done ? 1 : 0,
+            index,
+            now,
+          )
+        })
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+      return
+    }
+
+    if (key === 'deepsea.goals.v1' && Array.isArray(parsed)) {
+      db.exec('BEGIN')
+      try {
+        // 删除 goals 会因外键级联自动清理 goal_krs 与 kr_tasks
+        stmts.deleteUserGoals.run(userId)
+        for (const goal of parsed) {
+          if (!goal?.id) continue
+          stmts.insertGoal.run(
+            userId,
+            String(goal.id),
+            String(goal.period ?? 'month'),
+            String(goal.title ?? ''),
+            Number(goal.created) || now,
+            now,
+          )
+          const krs = Array.isArray(goal.krs) ? goal.krs : []
+          krs.forEach((kr, index) => {
+            if (!kr?.id) return
+            stmts.insertGoalKr.run(
+              userId,
+              String(goal.id),
+              String(kr.id),
+              String(kr.text ?? ''),
+              kr.mode === 'manual' ? 'manual' : 'tasks',
+              Number(kr.value) || 0,
+              index,
+              now,
+            )
+            const taskIds = Array.isArray(kr.taskIds) ? kr.taskIds : []
+            for (const todoId of taskIds) {
+              if (!todoId) continue
+              stmts.insertKrTask.run(userId, String(kr.id), String(todoId))
+            }
+          })
+        }
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+      return
+    }
+
+    if (key === 'task-index.pomodoro.v1' && parsed && typeof parsed === 'object') {
+      const day = typeof parsed.date === 'string' ? parsed.date : new Date(now).toISOString().slice(0, 10)
+      stmts.upsertPomodoroDay.run(
+        userId,
+        day,
+        Number(parsed.focusDone) || 0,
+        Number(parsed.breaks) || 0,
+        now,
+      )
+    }
+
+    if (key === 'deepsea.schedule.v1' && parsed && typeof parsed === 'object') {
+      db.exec('BEGIN')
+      try {
+        const courses = Array.isArray(parsed.courses) ? parsed.courses : []
+        const cells = parsed.cells && typeof parsed.cells === 'object' ? parsed.cells : {}
+        const settings = { title: '我的课程表', subtitle: '', days: 5, periods: 6, startTime: '08:30', periodLen: 50, breakLen: 10, lunchAfter: 0, lunchLen: 120, morningStudy: true, morningTime: '07:00', morningLen: 40, eveningStudy: true, eveningTime: '19:00', eveningLen: 90, ...(parsed.settings || {}) }
+        stmts.deleteUserCourses.run(userId)
+        const validCourseIds = new Set()
+        for (let i = 0; i < courses.length; i += 1) {
+          const c = courses[i]
+          if (!c?.id || !c?.name) continue
+          const cid = String(c.id)
+          validCourseIds.add(cid)
+          stmts.insertCourse.run(
+            userId,
+            cid,
+            String(c.name),
+            String(c.teacher || ''),
+            String(c.location || ''),
+            String(c.note || ''),
+            String(c.color || 'accent'),
+            i,
+            now,
+          )
+        }
+        for (const [keyStr, cidRaw] of Object.entries(cells)) {
+          const cid = String(cidRaw)
+          // 格子引用的课程必须存在，否则违反外键约束
+          if (!validCourseIds.has(cid)) continue
+          const [dayStr, periodStr] = String(keyStr).split('-')
+          const day = Number(dayStr)
+          // period：'m'=早自习 → -1；'e'=晚自习 → 999；普通节次为数字
+          const period = periodStr === 'm' ? -1 : periodStr === 'e' ? 999 : Number(periodStr)
+          if (!Number.isInteger(day) || !Number.isInteger(period)) continue
+          stmts.insertScheduleCell.run(userId, day, period, cid, now)
+        }
+        stmts.upsertScheduleSettings.run(
+          userId,
+          String(settings.title || ''),
+          String(settings.subtitle || ''),
+          Number(settings.days) || 5,
+          Number(settings.periods) || 6,
+          String(settings.startTime || '08:30'),
+          Number(settings.periodLen) || 50,
+          Number(settings.breakLen) || 10,
+          Number(settings.lunchAfter) || 0,
+          Number(settings.lunchLen) || 120,
+          settings.morningStudy === false ? 0 : 1,
+          String(settings.morningTime || '07:00'),
+          Number(settings.morningLen) || 40,
+          settings.eveningStudy === false ? 0 : 1,
+          String(settings.eveningTime || '19:00'),
+          Number(settings.eveningLen) || 90,
+          now,
+        )
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+    }
+
+    if (key === 'deepsea.calendar.v1' && parsed && typeof parsed === 'object') {
+      db.exec('BEGIN')
+      try {
+        const events = Array.isArray(parsed.events) ? parsed.events : []
+        stmts.deleteUserCalendarEvents.run(userId)
+        events.forEach((ev, index) => {
+          if (!ev?.id || !ev?.title || !ev?.date) return
+          stmts.insertCalendarEvent.run(
+            userId,
+            String(ev.id),
+            String(ev.title),
+            String(ev.date),
+            String(ev.startTime || ''),
+            String(ev.endTime || ''),
+            String(ev.color || 'accent'),
+            String(ev.note || ''),
+            index,
+            now,
+          )
+        })
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+    }
+  } catch (err) {
+    // 投影失败不影响主同步：JSON 仍保存在 app_data，仅记录日志
+    console.error(`结构化投影失败 user=${userId} key=${key}:`, err.message)
+  }
+}
+
+/** 启动时把存量 app_data 全部投影到结构化表 */
+function backfillStructured() {
+  const rows = db.prepare('SELECT user_id, key, value FROM app_data').all()
+  for (const { user_id, key, value } of rows) {
+    projectToStructured(user_id, key, value)
+  }
+  console.log(`结构化数据回填完成：处理 ${rows.length} 条 app_data 记录`)
+}
+
+/* ---------- 静态资源（生产模式） ---------- */
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.webmanifest': 'application/manifest+json',
+}
+
+async function serveStatic(req, res, pathname) {
+  // 防目录穿越：规范化后必须仍位于 dist 内
+  const safePath = normalize(pathname).replace(/^(\.\.[/\\])+/, '')
+  let filePath = join(DIST_DIR, safePath)
+  if (!filePath.startsWith(DIST_DIR)) {
+    res.writeHead(403)
+    return res.end('Forbidden')
+  }
+  if (!existsSync(filePath)) {
+    // SPA 回退：非文件路径一律交给前端哈希路由
+    filePath = join(DIST_DIR, 'index.html')
+  }
+  try {
+    const content = await readFile(filePath)
+    const type = MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
+    res.writeHead(200, { 'Content-Type': type })
+    res.end(content)
+  } catch {
+    res.writeHead(404)
+    res.end('Not Found')
+  }
+}
+
+/* ---------- 路由与启动 ---------- */
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost')
+  const { pathname } = url
+  const method = req.method
+
+  // 仅同源开发代理会访问；生产同源。简单放行所有来源（本地单用户工具）
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization')
+  if (method === 'OPTIONS') {
+    res.writeHead(204)
+    return res.end()
+  }
+
+  try {
+    if (pathname === '/api/register' && method === 'POST') return await handleRegister(req, res)
+    if (pathname === '/api/login' && method === 'POST') return await handleLogin(req, res)
+    if (pathname === '/api/logout' && method === 'POST') return handleLogout(req, res)
+    if (pathname === '/api/me' && method === 'GET') return handleMe(req, res)
+    if (pathname === '/api/me' && method === 'PATCH') return await handlePatchMe(req, res)
+    if (pathname === '/api/data' && method === 'GET') return handleGetData(req, res)
+    if (pathname === '/api/data' && method === 'PUT') return await handlePutData(req, res)
+    if (pathname.startsWith('/api/')) return sendJson(res, 404, { error: 'not found' })
+
+    // 生产模式托管前端；开发模式未构建 dist 时给出提示
+    if (existsSync(join(DIST_DIR, 'index.html'))) {
+      return await serveStatic(req, res, pathname === '/' ? 'index.html' : pathname.slice(1))
+    }
+    return sendJson(res, 200, {
+      name: 'deepsea-workspace-api',
+      hint: '前端开发服务器运行在 5173；或先执行 npm run build 后由本服务托管页面',
+    })
+  } catch (err) {
+    const status = err.status ?? 500
+    if (status >= 500) console.error(err)
+    return sendJson(res, status, { error: err.message ?? '服务器错误' })
+  }
+})
+
+purgeExpiredSessions()
+setInterval(purgeExpiredSessions, 6 * 60 * 60 * 1000).unref()
+
+// 启动时把 app_data 中已存在的 JSON 数据一次性投影到结构化表
+backfillStructured()
+
+server.listen(PORT, () => {
+  console.log(`深海工作区服务已启动: http://localhost:${PORT}`)
+})
