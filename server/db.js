@@ -159,6 +159,39 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_goal_krs_goal ON goal_krs(user_id, goal_id);
 CREATE INDEX IF NOT EXISTS idx_kr_tasks_todo ON kr_tasks(user_id, todo_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_date ON calendar_events(user_id, date);
+
+-- 闪卡：卡组
+CREATE TABLE IF NOT EXISTS flashcard_decks (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id         TEXT    NOT NULL,
+  name       TEXT    NOT NULL,
+  note       TEXT    NOT NULL DEFAULT '',
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+
+-- 闪卡：卡片（删除卡组会级联删除卡片）；content 为按卡型区分的 JSON 负载
+CREATE TABLE IF NOT EXISTS flashcard_cards (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id         TEXT    NOT NULL,
+  deck_id    TEXT    NOT NULL,
+  type       TEXT    NOT NULL,                    -- flash | choice | word
+  content    TEXT    NOT NULL DEFAULT '{}',
+  ef         REAL    NOT NULL DEFAULT 2.5,        -- SM-2 难度因子
+  interval   REAL    NOT NULL DEFAULT 0,          -- 复习间隔（天）
+  reps       INTEGER NOT NULL DEFAULT 0,          -- 连续答对次数
+  lapses     INTEGER NOT NULL DEFAULT 0,          -- 遗忘次数
+  due        INTEGER NOT NULL DEFAULT 0,          -- 下次到期时间戳
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id),
+  FOREIGN KEY (user_id, deck_id) REFERENCES flashcard_decks(user_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_flashcard_cards_deck ON flashcard_cards(user_id, deck_id);
+CREATE INDEX IF NOT EXISTS idx_flashcard_cards_due ON flashcard_cards(user_id, due);
 `)
 
 /* ---------- 轻量迁移：为已存在的库补充新列（node:sqlite 不支持 ADD COLUMN IF NOT EXISTS） ---------- */
@@ -202,10 +235,12 @@ export const stmts = {
   ),
   findSession: db.prepare(`SELECT * FROM sessions WHERE token = ?`),
   deleteSession: db.prepare(`DELETE FROM sessions WHERE token = ?`),
+  deleteUserSessions: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
   deleteExpiredSessions: db.prepare(`DELETE FROM sessions WHERE expires_at < ?`),
 
   getData: db.prepare(`SELECT value FROM app_data WHERE user_id = ? AND key = ?`),
   getAllData: db.prepare(`SELECT key, value FROM app_data WHERE user_id = ?`),
+  clearUserData: db.prepare(`DELETE FROM app_data WHERE user_id = ?`),
   upsertData: db.prepare(
     `INSERT INTO app_data (user_id, key, value, updated_at)
      VALUES (?, ?, ?, ?)
@@ -243,6 +278,7 @@ export const stmts = {
                                              breaks = excluded.breaks,
                                              updated_at = excluded.updated_at`,
   ),
+  deleteUserPomodoroDays: db.prepare(`DELETE FROM pomodoro_days WHERE user_id = ?`),
 
   /* 结构化投影：课程表（删除 courses 会级联删除 schedule_cells） */
   deleteUserCourses: db.prepare(`DELETE FROM courses WHERE user_id = ?`),
@@ -277,12 +313,24 @@ export const stmts = {
        evening_len = excluded.evening_len,
        updated_at = excluded.updated_at`,
   ),
+  deleteUserScheduleSettings: db.prepare(`DELETE FROM schedule_settings WHERE user_id = ?`),
 
   /* 结构化投影：行程表（日历事件） */
   deleteUserCalendarEvents: db.prepare(`DELETE FROM calendar_events WHERE user_id = ?`),
   insertCalendarEvent: db.prepare(
     `INSERT INTO calendar_events (user_id, id, title, date, start_time, end_time, color, note, position, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ),
+
+  /* 结构化投影：闪卡（删除 decks 会级联删除 cards） */
+  deleteUserDecks: db.prepare(`DELETE FROM flashcard_decks WHERE user_id = ?`),
+  insertDeck: db.prepare(
+    `INSERT INTO flashcard_decks (user_id, id, name, note, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ),
+  insertCard: db.prepare(
+    `INSERT INTO flashcard_cards (user_id, id, deck_id, type, content, ef, interval, reps, lapses, due, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ),
 }
 

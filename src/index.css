@@ -96,6 +96,142 @@ input {
   font-family: inherit;
 }
 
+/* 日期弹层（Chromium 日历面板）支持 accent-color 染色，跟随站点主题色 */
+input[type='date'] {
+  accent-color: var(--accent);
+}
+
+/* ---------- 自定义时间选择器 ----------
+   Chromium 的时间弹层高亮色是浏览器硬编码的蓝色，无法用 CSS 染色，
+   因此以站点风格面板替代原生 <input type="time"> 弹层。
+   面板使用 fixed 定位（JS 计算坐标），避免撑大/被裁剪弹窗滚动容器 */
+.tp {
+  position: relative;
+}
+
+.tp-field {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.tp-field:hover:not(:disabled) {
+  border-color: var(--ink-25);
+}
+
+.tp-field.is-open {
+  border-color: var(--accent);
+}
+
+.tp-field:disabled {
+  color: var(--ink-25);
+  cursor: default;
+}
+
+.tp-value {
+  letter-spacing: 0.04em;
+}
+
+.tp-icon {
+  flex-shrink: 0;
+  color: var(--ink-45);
+  transition: color 0.15s ease;
+}
+
+.tp-field.is-open .tp-icon {
+  color: var(--accent);
+}
+
+.tp-panel {
+  position: fixed;
+  z-index: 130;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  background: var(--paper);
+  border: 1px solid var(--ink-25);
+  animation: tp-in 0.12s ease-out;
+}
+
+@keyframes tp-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+.tp-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.tp-col-label {
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-45);
+  text-align: center;
+  padding: 2px 0 4px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.tp-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 192px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-25) transparent;
+}
+
+.tp-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.tp-list::-webkit-scrollbar-thumb {
+  background: var(--ink-25);
+}
+
+.tp-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tp-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1;
+  width: 44px;
+  padding: 6px 0;
+  text-align: center;
+  cursor: pointer;
+}
+
+.tp-item:hover {
+  background: var(--accent-soft);
+}
+
+.tp-item.is-active {
+  background: var(--accent);
+  color: var(--paper);
+  font-weight: 700;
+}
+
 ::selection {
   background: var(--accent);
   color: var(--paper);
@@ -1211,49 +1347,120 @@ input {
 .site-footer-inner {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 1.35rem clamp(1.1rem, 3vw, 2rem) 1.75rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem 2rem;
-  flex-wrap: wrap;
-  font-family: var(--font-mono);
-  font-size: 0.66rem;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--ink-45);
+  padding: 3rem clamp(1.1rem, 3vw, 2rem) 1.5rem;
+}
+
+.footer-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
+  gap: 2.5rem;
 }
 
 .footer-brand {
   display: inline-flex;
   align-items: center;
   gap: 0.6rem;
-  font-weight: 700;
-  color: var(--ink-70);
+  font-weight: 800;
+  font-size: 1.05rem;
+  letter-spacing: -0.01em;
 }
 
-.footer-nav {
+.footer-tag {
+  margin: 0.9rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.8;
+  color: var(--ink-45);
+  max-width: 24em;
+}
+
+.footer-col {
   display: flex;
-  gap: 1.5rem;
-  margin-left: auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
 }
 
-.footer-nav a {
+.footer-col h4 {
+  margin: 0 0 0.55rem;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-25);
+}
+
+.footer-col a,
+.footer-col button {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 0.85rem;
   color: var(--ink-45);
   text-decoration: none;
+  text-align: left;
+  cursor: pointer;
   transition: color 0.2s ease;
 }
 
-.footer-nav a:hover {
-  color: var(--ink);
-}
-
-.footer-nav a.active {
+.footer-col a:hover,
+.footer-col button:hover {
   color: var(--accent);
 }
 
-.footer-meta {
+.footer-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  flex-wrap: wrap;
+  margin-top: 2.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
   color: var(--ink-25);
+}
+
+.footer-legal {
+  display: inline-flex;
+  gap: 1.5rem;
+}
+
+.footer-legal button {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: var(--ink-45);
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.footer-legal button:hover {
+  color: var(--accent);
+}
+
+.footer-doc {
+  width: min(520px, 100%);
+}
+
+.footer-doc-body p {
+  margin: 0 0 0.9rem;
+  font-size: 0.9rem;
+  line-height: 1.9;
+  color: var(--ink-70);
+}
+
+.footer-doc-body p:last-child {
+  margin-bottom: 0;
 }
 
 /* ---------- goals page ---------- */
@@ -2301,6 +2508,37 @@ input {
   border-color: var(--ink);
 }
 
+/* 密码可见性切换 */
+.auth-pw-wrap {
+  position: relative;
+}
+
+.auth-pw-wrap .auth-input {
+  width: 100%;
+  padding-right: 2.6rem;
+}
+
+.auth-pw-toggle {
+  appearance: none;
+  position: absolute;
+  top: 50%;
+  right: 0.55rem;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--ink-45);
+  padding: 0.25rem;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.auth-pw-toggle:hover {
+  color: var(--accent);
+}
+
 .auth-input::placeholder {
   color: var(--ink-25);
 }
@@ -2311,6 +2549,95 @@ input {
   border-left: 2px solid var(--accent);
   padding-left: 0.75rem;
   line-height: 1.5;
+}
+
+.auth-notice {
+  font-size: 0.82rem;
+  color: var(--calm);
+  border-left: 2px solid var(--calm);
+  padding-left: 0.75rem;
+  line-height: 1.5;
+}
+
+/* 同意条款复选框 */
+.auth-agree {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  font-size: 0.8rem;
+  line-height: 1.7;
+  color: var(--ink-45);
+  cursor: pointer;
+}
+
+.auth-agree input[type='checkbox'] {
+  appearance: none;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0.2em 0 0;
+  border: 1px solid var(--line-strong, var(--ink-25));
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-content: center;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.auth-agree input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.auth-agree input[type='checkbox']:checked::after {
+  content: '';
+  width: 8px;
+  height: 5px;
+  border-left: 1.6px solid #fff;
+  border-bottom: 1.6px solid #fff;
+  transform: rotate(-45deg) translateY(-1px);
+}
+
+/* 文档链接（条款 / 隐私 / 忘记密码） */
+.auth-doc-link {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0 0.2em;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--accent-soft);
+  transition: color 0.2s ease;
+}
+
+.auth-doc-link:hover {
+  color: var(--ink);
+}
+
+.auth-aux {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -0.35rem;
+  font-size: 0.8rem;
+}
+
+.auth-back {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  align-self: flex-start;
+  font-size: 0.82rem;
+  color: var(--ink-45);
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.auth-back:hover {
+  color: var(--accent);
 }
 
 .auth-submit {
@@ -2457,17 +2784,13 @@ input {
     font-size: 2rem;
   }
 
-  .site-footer-inner {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.85rem;
-    padding-top: 1.2rem;
-    padding-bottom: 1.5rem;
+  .footer-top {
+    grid-template-columns: 1fr 1fr;
+    gap: 1.75rem;
   }
 
-  .footer-nav {
-    margin-left: 0;
-    gap: 1.25rem;
+  .footer-brand-col {
+    grid-column: 1 / -1;
   }
 
   .gm-tabs {
@@ -3474,6 +3797,49 @@ input {
 .pf-btn-danger:hover:not(:disabled) {
   background: var(--accent);
   color: #fff;
+}
+
+/* 清除数据确认弹窗 */
+.pf-clear-warn {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--ink);
+  border-left: 2px solid var(--accent);
+  padding-left: 0.75rem;
+  line-height: 1.6;
+}
+
+.pf-clear-list {
+  margin: 0.9rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem 1.25rem;
+}
+
+.pf-clear-list li {
+  font-size: 0.8rem;
+  color: var(--ink-70);
+  padding-left: 0.9rem;
+  position: relative;
+}
+
+.pf-clear-list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.55em;
+  width: 5px;
+  height: 5px;
+  background: var(--ink-45);
+}
+
+.pf-clear-note {
+  margin: 0.9rem 0 0;
+  font-size: 0.76rem;
+  color: var(--ink-45);
+  line-height: 1.6;
 }
 
 .pf-icon-btn {
@@ -4828,5 +5194,718 @@ input {
   .cl-toolbar .cl-btn {
     flex: 1;
     text-align: center;
+  }
+}
+
+/* ---------- flashcards page ---------- */
+.fc {
+  max-width: var(--page-max);
+  margin: 0 auto;
+  padding: clamp(2rem, 5vh, 3.25rem) var(--page-pad-x) 5rem;
+}
+
+.fc-guest {
+  margin-top: 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-45);
+}
+
+/* 卡组元信息与操作 */
+.fc-deck-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.5rem;
+  margin-top: 0.9rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-45);
+}
+
+.fc-deck-meta b {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.fc-deck-meta .is-due,
+.fc-deck-meta .is-due b {
+  color: var(--accent);
+}
+
+.fc-deck-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1.1rem;
+}
+
+.fc-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.45rem 0.9rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.fc-btn:hover:not(:disabled) {
+  border-color: var(--ink-70);
+  background: var(--paper-deep);
+}
+
+.fc-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.fc-btn-main {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--paper);
+}
+
+.fc-btn-main:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  opacity: 0.9;
+}
+
+/* 卡片清单行 */
+.fc-cardlist {
+  margin-top: 1.1rem;
+  border-top: 1px solid var(--line);
+}
+
+.fc-cardrow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+
+.fc-cardrow-type {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.12em;
+  color: var(--ink-45);
+  border: 1px solid var(--line);
+  padding: 0.12rem 0.4rem;
+}
+
+.fc-cardrow-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-cardrow-due {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-45);
+}
+
+.fc-cardrow-due.is-due {
+  color: var(--accent);
+}
+
+/* 复习视图顶栏 */
+.fc-review-head {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  margin-bottom: 1.5rem;
+  flex-wrap: wrap;
+}
+
+.fc-review-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.fc-review-deck {
+  font-weight: 800;
+  font-size: 1rem;
+}
+
+.fc-progress-text {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-45);
+}
+
+.fc-progress {
+  flex: 1;
+  min-width: 120px;
+  height: 4px;
+  background: var(--paper-deep);
+  border: 1px solid var(--line);
+  position: relative;
+  overflow: hidden;
+}
+
+.fc-progress span {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+/* 模式 / 类型切换 tab（复习页与弹窗共用） */
+.fc-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.fc-tab {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-45);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.4rem 0.95rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.fc-tab:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.fc-tab.on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+/* 记忆卡片主体 */
+.fc-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  min-height: 340px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.2s ease;
+}
+
+.fc-card:hover {
+  border-color: var(--ink-45);
+}
+
+.fc-card.is-static {
+  cursor: default;
+}
+
+.fc-card.is-static:hover {
+  border-color: var(--line);
+}
+
+.fc-card.is-back {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.fc-card.is-back:hover {
+  border-color: var(--ink);
+}
+
+.fc-face {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  animation: fc-in 0.18s ease-out;
+}
+
+@keyframes fc-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.fc-badge {
+  align-self: flex-start;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  padding: 0.3rem 0.6rem;
+  background: var(--calm-soft);
+  color: var(--calm);
+}
+
+.fc-badge-inverse {
+  background: rgba(242, 239, 230, 0.18);
+  color: var(--paper);
+}
+
+.fc-q {
+  margin: 1.5rem 0 0;
+  font-size: clamp(1.35rem, 3vw, 1.9rem);
+  font-weight: 800;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  word-break: break-word;
+}
+
+.fc-q-sm {
+  font-size: clamp(1.15rem, 2.4vw, 1.5rem);
+}
+
+.fc-a {
+  margin: 1.5rem 0 0;
+  font-size: clamp(1.15rem, 2.6vw, 1.55rem);
+  font-weight: 700;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.fc-word-front {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1.5rem 0 0;
+}
+
+.fc-word-term {
+  font-size: clamp(1.9rem, 4vw, 2.6rem);
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.fc-word-phon {
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  color: var(--ink-45);
+}
+
+.is-back .fc-word-phon,
+.is-back .fc-word-pos {
+  color: rgba(242, 239, 230, 0.75);
+}
+
+.fc-word-pos {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+  color: var(--ink-45);
+}
+
+.fc-word-meaning {
+  margin: 1.25rem 0 0;
+  font-size: clamp(1.15rem, 2.4vw, 1.5rem);
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.fc-word-example {
+  margin: 0.9rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.75;
+  color: var(--ink-45);
+}
+
+.is-back .fc-word-example {
+  color: rgba(242, 239, 230, 0.8);
+}
+
+.fc-foot {
+  margin-top: auto;
+  padding-top: 1.5rem;
+  font-size: 0.78rem;
+  color: var(--ink-45);
+}
+
+.is-back .fc-foot {
+  color: rgba(242, 239, 230, 0.75);
+}
+
+.fc-card-caption {
+  margin-top: 0.9rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.14em;
+  color: var(--ink-45);
+}
+
+/* 选择题选项 */
+.fc-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin: 1.5rem 0 0;
+}
+
+.fc-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 500;
+  padding: 0.7rem 0.95rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.fc-choice:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.fc-choice:disabled {
+  cursor: default;
+}
+
+.fc-choice-key {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.fc-choice.correct {
+  border-color: var(--calm);
+  background: var(--calm-soft);
+}
+
+.fc-choice.correct .fc-choice-key {
+  background: var(--calm);
+  border-color: var(--calm);
+  color: var(--paper);
+}
+
+.fc-choice.wrong {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.fc-choice.wrong .fc-choice-key {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--paper);
+}
+
+.fc-choice.dim {
+  opacity: 0.45;
+}
+
+.fc-choice-mark {
+  margin-left: auto;
+  flex: none;
+  font-weight: 800;
+}
+
+.fc-explain {
+  margin: 1.1rem 0 0;
+  border-left: 2px solid var(--calm);
+  background: var(--calm-soft);
+  padding: 0.85rem 1rem;
+  font-size: 0.85rem;
+  line-height: 1.7;
+  color: var(--ink-70);
+}
+
+/* 拼写模式 */
+.fc-spell-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 1.75rem 0 0;
+}
+
+.fc-slot {
+  width: 34px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--ink-25);
+  font-weight: 800;
+  font-size: 1.05rem;
+}
+
+.fc-slot.fixed {
+  border-color: var(--ink);
+  background: var(--paper-deep);
+}
+
+.fc-slot.ok {
+  border-color: var(--calm);
+  background: var(--calm-soft);
+  color: var(--calm);
+}
+
+.fc-slot.bad,
+.fc-slot.shown {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.fc-spell-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 1.25rem;
+}
+
+.fc-spell-input {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  letter-spacing: 0.1em;
+  padding: 0.55rem 0.75rem;
+}
+
+.fc-spell-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.fc-spell-result {
+  margin: 1.25rem 0 0;
+  font-weight: 700;
+}
+
+.fc-spell-result.ok {
+  color: var(--calm);
+}
+
+.fc-spell-result.bad,
+.fc-spell-result.shown {
+  color: var(--accent);
+}
+
+/* 评分按钮 */
+.fc-grades {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.6rem;
+  margin-top: 1.25rem;
+}
+
+.fc-grade {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--line);
+  background: transparent;
+  padding: 0.7rem 0.4rem;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.fc-grade:hover {
+  border-color: var(--ink);
+}
+
+.fc-grade.again:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.fc-grade-label {
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.fc-grade-due {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--ink-45);
+}
+
+/* 会话结束摘要 */
+.fc-done {
+  border: 1px dashed var(--line);
+  padding: 3.5rem 1rem;
+  text-align: center;
+}
+
+.fc-done-num {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 3rem;
+  font-weight: 700;
+  color: var(--calm);
+}
+
+.fc-done-text {
+  margin-top: 0.75rem;
+  font-weight: 700;
+}
+
+.fc-done-stats {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  margin-top: 0.9rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-45);
+}
+
+.fc-done-stats b {
+  color: var(--ink);
+}
+
+.fc-done-actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-top: 1.5rem;
+}
+
+/* 弹窗内补充控件 */
+.fc-textarea {
+  appearance: none;
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.85rem;
+  line-height: 1.6;
+  padding: 0.45rem 0.6rem;
+  min-height: 4.2rem;
+  resize: vertical;
+}
+
+.fc-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.fc-answer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.fc-answer-pick {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-45);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.fc-answer-pick:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.fc-answer-pick.on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.fc-modal-note {
+  margin: 0 0 1rem;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--ink-45);
+}
+
+/* 卡片清单行 — 点击复习单卡 */
+.fc-cardrow.is-click {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.fc-cardrow.is-click:hover,
+.fc-cardrow.is-click:focus-visible {
+  background: var(--paper-deep);
+  outline: none;
+}
+
+/* 单卡复习弹窗 */
+.fc-review-modal {
+  width: min(640px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.fc-review-modal-body {
+  padding: 1.25rem;
+}
+
+.fc-embed .fc-card {
+  min-height: 300px;
+}
+
+.fc-embed .fc-tabs {
+  margin-bottom: 0.75rem;
+}
+
+.fc-embed .fc-grades {
+  margin-top: 1rem;
+}
+
+.fc-embed .fc-card-caption {
+  margin-top: 0.75rem;
+}
+
+@media (max-width: 639px) {
+  .fc-grades {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .fc-card {
+    min-height: 280px;
+  }
+
+  .fc-slot {
+    width: 28px;
+    height: 38px;
+    font-size: 0.95rem;
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { scheduleSync } from '../lib/auth.js'
+import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
 
 const GOALS_KEY = 'deepsea.goals.v1'
@@ -14,24 +14,6 @@ const PERIODS = [
 ]
 
 const uid = () => crypto.randomUUID()
-
-function loadGoals() {
-  try {
-    const raw = localStorage.getItem(GOALS_KEY)
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
-}
-
-function loadTodos() {
-  try {
-    const raw = localStorage.getItem(TODOS_KEY)
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
-}
 
 /* 关键结果进度：任务联动 = 已完成关联任务占比；手动 = 0–100 */
 function krProgress(kr, todoMap) {
@@ -357,25 +339,37 @@ function GoalCard({ goal, index, todoMap, todos, onPatch, onRemove, onAddKr, onP
 
 /* ---------- 页面 ---------- */
 function Goals() {
-  const [goals, setGoals] = useState(loadGoals)
-  const [todos, setTodos] = useState(loadTodos)
+  const [goals, setGoals] = useState([])
+  const [todos, setTodos] = useState([])
   const [period, setPeriod] = useState('month')
   const [goalText, setGoalText] = useState('')
 
+  // 挂载时从服务端拉取目标与任务（未登录则为空）
   useEffect(() => {
-    const raw = JSON.stringify(goals)
-    localStorage.setItem(GOALS_KEY, raw)
-    scheduleSync(GOALS_KEY, raw)
-  }, [goals])
+    let cancelled = false
+    Promise.all([loadJSON(GOALS_KEY, []), loadJSON(TODOS_KEY, [])]).then(
+      ([g, t]) => {
+        if (cancelled) return
+        setGoals(Array.isArray(g) ? g : [])
+        setTodos(Array.isArray(t) ? t : [])
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
-    const sync = () => setTodos(loadTodos())
-    window.addEventListener(TODOS_EVENT, sync)
-    window.addEventListener('storage', sync)
-    return () => {
-      window.removeEventListener(TODOS_EVENT, sync)
-      window.removeEventListener('storage', sync)
+    saveJSON(GOALS_KEY, goals)
+  }, [goals])
+
+  // 任务清单页改动时，从服务端重新拉取任务以联动关键结果进度
+  useEffect(() => {
+    const sync = () => {
+      loadJSON(TODOS_KEY, []).then((t) => setTodos(Array.isArray(t) ? t : []))
     }
+    window.addEventListener(TODOS_EVENT, sync)
+    return () => window.removeEventListener(TODOS_EVENT, sync)
   }, [])
 
   const todoMap = useMemo(() => new Map(todos.map((t) => [t.id, t])), [todos])

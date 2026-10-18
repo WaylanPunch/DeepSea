@@ -3,32 +3,31 @@ import { AnimatePresence, motion } from 'motion/react'
 import Rail from '../components/Rail.jsx'
 import Composer from '../components/Composer.jsx'
 import TaskItem from '../components/TaskItem.jsx'
-import { scheduleSync } from '../lib/auth.js'
+import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
 
 const STORAGE_KEY = 'task-index.todos.v1'
 const FILTERS = { all: '全部', active: '进行中', done: '已完成' }
 
-function loadTodos() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
-}
-
 function Todos() {
-  const [todos, setTodos] = useState(loadTodos)
+  const [todos, setTodos] = useState([])
   const [filter, setFilter] = useState('all')
 
+  // 挂载时从服务端拉取（未登录则为空）
   useEffect(() => {
-    const raw = JSON.stringify(todos)
-    localStorage.setItem(STORAGE_KEY, raw)
+    let cancelled = false
+    loadJSON(STORAGE_KEY, []).then((list) => {
+      if (!cancelled) setTodos(Array.isArray(list) ? list : [])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    saveJSON(STORAGE_KEY, todos)
     // 广播任务变更，供目标管理页联动进度
     window.dispatchEvent(new Event('deepsea:todos-changed'))
-    // 登录态下防抖同步到服务端
-    scheduleSync(STORAGE_KEY, raw)
   }, [todos])
 
   const counts = useMemo(() => {

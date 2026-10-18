@@ -9,7 +9,8 @@ const NAV_ITEMS = [
   { hash: '#/pomodoro', label: '番茄时钟' },
   { hash: '#/schedule', label: '课程表' },
   { hash: '#/calendar', label: '行程表' },
-  { hash: '#/profile', label: '个人中心' },
+  { hash: '#/flashcards', label: '闪卡' },
+  { hash: '#/profile', label: '个人中心', auth: true },
 ]
 
 function Navbar({ route, hidden, onToggleHidden, theme, onToggleTheme }) {
@@ -32,7 +33,7 @@ function Navbar({ route, hidden, onToggleHidden, theme, onToggleTheme }) {
           </a>
 
           <nav className="nav-links" aria-label="主导航">
-            {NAV_ITEMS.map((item) => (
+            {NAV_ITEMS.filter((item) => !item.auth || user).map((item) => (
               <a
                 key={item.hash}
                 href={item.hash}

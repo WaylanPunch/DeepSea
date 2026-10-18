@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { motion } from 'motion/react'
-import { authStore, logout, updateMe } from '../lib/auth.js'
+import { authStore, clearAllData, logout, updateMe } from '../lib/auth.js'
 import {
   ACTIVITY_LABELS,
   activeDayCount,
@@ -8,8 +8,10 @@ import {
   countByType,
   currentStreak,
   loadActivity,
+  loadActivityAsync,
   withinDays,
 } from '../lib/activity.js'
+import { loadJSON } from '../lib/data.js'
 
 const GOALS_KEY = 'deepsea.goals.v1'
 const TODOS_KEY = 'task-index.todos.v1'
@@ -89,37 +91,25 @@ function todayKey() {
 }
 
 /** 今日番茄统计（跨天自动归零，与番茄页口径一致） */
-function loadTodayPomo() {
+function loadTodayPomo(parsed) {
   const empty = { focusDone: 0, breaks: 0 }
-  try {
-    const raw = localStorage.getItem(POMO_KEY)
-    if (!raw) return empty
-    const parsed = JSON.parse(raw)
-    return parsed.date === todayKey()
-      ? { focusDone: parsed.focusDone ?? 0, breaks: parsed.breaks ?? 0 }
-      : empty
-  } catch {
-    return empty
-  }
+  if (!parsed) return empty
+  return parsed.date === todayKey()
+    ? { focusDone: parsed.focusDone ?? 0, breaks: parsed.breaks ?? 0 }
+    : empty
 }
 
 /** 当前已达成的目标数（KR 全部 100%，口径与目标页一致） */
-function achievedGoalsCount() {
-  try {
-    const goals = JSON.parse(localStorage.getItem(GOALS_KEY) || '[]')
-    const todos = JSON.parse(localStorage.getItem(TODOS_KEY) || '[]')
-    if (!Array.isArray(goals) || !Array.isArray(todos)) return 0
-    const map = new Map(todos.map((t) => [t.id, t]))
-    return goals.filter((g) =>
-      Array.isArray(g.krs) && g.krs.length > 0 && g.krs.every((kr) => {
-        if (kr.mode === 'manual') return Number(kr.value) >= 100
-        const linked = (kr.taskIds || []).map((id) => map.get(id)).filter(Boolean)
-        return linked.length > 0 && linked.every((t) => t.done)
-      }),
-    ).length
-  } catch {
-    return 0
-  }
+function achievedGoalsCount(goals, todos) {
+  if (!Array.isArray(goals) || !Array.isArray(todos)) return 0
+  const map = new Map(todos.map((t) => [t.id, t]))
+  return goals.filter((g) =>
+    Array.isArray(g.krs) && g.krs.length > 0 && g.krs.every((kr) => {
+      if (kr.mode === 'manual') return Number(kr.value) >= 100
+      const linked = (kr.taskIds || []).map((id) => map.get(id)).filter(Boolean)
+      return linked.length > 0 && linked.every((t) => t.done)
+    }),
+  ).length
 }
 
 /** 依据真实数据派生徽章，规则全部可由活动记录与账户信息直接解释 */
@@ -262,10 +252,10 @@ function Heatmap({ all }) {
   )
 }
 
-function Dashboard({ all, user }) {
+function Dashboard({ all, user, pomo, goals, todos }) {
   const [nowTs] = useState(() => Date.now())
-  const today = loadTodayPomo()
-  const achieved = useMemo(() => achievedGoalsCount(), [])
+  const today = loadTodayPomo(pomo)
+  const achieved = useMemo(() => achievedGoalsCount(goals, todos), [goals, todos])
   const last30 = useMemo(() => withinDays(all, 30), [all])
   const byType30 = useMemo(() => countByType(last30), [last30])
   const total30 = last30.length
@@ -291,7 +281,7 @@ function Dashboard({ all, user }) {
         <p className="pf-sub">
           {user
             ? `这是你使用深海工作区的第 ${useDays} 天 · 累计活跃 ${activeDayCount(all)} 天。`
-            : '游客模式 — 登录后，你的工作记录将同步到账户。'}
+            : '游客模式 — 当前数据不会保存，登录后可记录并同步到账户。'}
         </p>
         {badges.length > 0 && (
           <div className="pf-badges">
@@ -767,7 +757,88 @@ function PasswordRow() {
   )
 }
 
+function ClearDataModal({ onClose }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  // Esc 关闭（清除过程中不允许误触关闭）
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !busy) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose, busy])
+
+  const confirm = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await clearAllData()
+      // 数据已清空，整页刷新让所有视图回到空状态（登录态保留）
+      location.reload()
+    } catch (err) {
+      setError(err.message)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      className="sc-overlay"
+      onClick={busy ? undefined : onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="清除数据确认"
+    >
+      <div className="sc-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="sc-modal-head">
+          <span className="sc-modal-title">清除数据</span>
+          <button
+            className="sc-modal-close"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="关闭"
+          >
+            ×
+          </button>
+        </div>
+        <div className="sc-modal-body">
+          <p className="pf-clear-warn">此操作将永久删除你账户下的全部使用数据，且不可恢复。</p>
+          <ul className="pf-clear-list">
+            <li>任务清单</li>
+            <li>目标与关键结果</li>
+            <li>番茄钟统计</li>
+            <li>课程表</li>
+            <li>行程表</li>
+            <li>工作记录与活跃天数</li>
+          </ul>
+          <p className="pf-clear-note">
+            个人资料与账号信息（头像、昵称、邮箱、密码）不受影响。
+          </p>
+          {error && <p className="pf-row-error">{error}</p>}
+          <div className="sc-modal-actions">
+            <button className="pf-btn" type="button" onClick={onClose} disabled={busy}>
+              取消
+            </button>
+            <button
+              className="pf-btn pf-btn-danger"
+              type="button"
+              onClick={confirm}
+              disabled={busy}
+            >
+              {busy ? '清除中…' : '确认清除'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Settings({ user, onLogout }) {
+  const [confirmClear, setConfirmClear] = useState(false)
+
   if (!user) {
     return (
       <>
@@ -779,11 +850,11 @@ function Settings({ user, onLogout }) {
           <p className="pf-sub">登录后可修改昵称、头像、邮箱与密码，数据将在各设备间同步。</p>
         </header>
         <div className="pf-card pf-guest">
-          <p className="pf-guest-text">你当前以游客身份使用，任务与记录仅保存在本机浏览器。</p>
+          <p className="pf-guest-text">你当前以游客身份使用，任务与记录不会被保存，刷新后即丢失。</p>
           <a className="pf-btn pf-btn-primary pf-guest-btn" href="#/login">
             登录 / 注册
           </a>
-          <p className="pf-guest-note">登录时本地数据会自动迁移到账户，无需手动导出。</p>
+          <p className="pf-guest-note">登录后数据将保存在账户中，并在各设备间同步。</p>
         </div>
       </>
     )
@@ -818,6 +889,21 @@ function Settings({ user, onLogout }) {
           </button>
         </Row>
       </div>
+
+      <h2 className="pf-group-title">隐私 / PRIVACY</h2>
+      <div className="pf-card pf-group">
+        <Row label="清除数据" hint="删除账户下的任务、目标、番茄、课程表、行程与工作记录">
+          <button
+            className="pf-btn pf-btn-danger"
+            type="button"
+            onClick={() => setConfirmClear(true)}
+          >
+            清除数据
+          </button>
+        </Row>
+      </div>
+
+      {confirmClear && <ClearDataModal onClose={() => setConfirmClear(false)} />}
     </>
   )
 }
@@ -828,9 +914,31 @@ export default function Profile() {
   const user = useSyncExternalStore(authStore.subscribe, authStore.getUser)
   const [section, setSection] = useState('dashboard')
 
-  // 仪表盘与记录以本地存储为真实来源；
+  // 仪表盘与记录以服务端为真实来源（未登录则全部为空）；
   // 资料更新由 authStore 订阅自动驱动重渲染，无需额外刷新标记
-  const all = useMemo(() => loadActivity(), [])
+  const [all, setAll] = useState([])
+  const [pomo, setPomo] = useState(null)
+  const [goals, setGoals] = useState([])
+  const [todos, setTodos] = useState([])
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([
+      loadActivityAsync(),
+      loadJSON(POMO_KEY, null),
+      loadJSON(GOALS_KEY, []),
+      loadJSON(TODOS_KEY, []),
+    ]).then(([, p, g, t]) => {
+      if (cancelled) return
+      setAll(loadActivity())
+      setPomo(p)
+      setGoals(Array.isArray(g) ? g : [])
+      setTodos(Array.isArray(t) ? t : [])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const handleLogout = async () => {
     await logout()
@@ -870,14 +978,16 @@ export default function Profile() {
           <div className="pf-rail-meta">
             <span className="pf-rail-name">{user ? displayName : '游客'}</span>
             <span className="pf-rail-sub">
-              {user ? user.email || user.username : 'GUEST · 本地数据'}
+              {user ? user.email || user.username : 'GUEST · 不保存数据'}
             </span>
           </div>
         </div>
       </aside>
 
       <main className="pf-main" key={active.key}>
-        {section === 'dashboard' && <Dashboard all={all} user={user} />}
+        {section === 'dashboard' && (
+          <Dashboard all={all} user={user} pomo={pomo} goals={goals} todos={todos} />
+        )}
         {section === 'activity' && <ActivityLog all={all} />}
         {section === 'settings' && (
           <Settings user={user} onLogout={handleLogout} />

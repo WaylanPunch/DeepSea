@@ -6,11 +6,12 @@
  * - task_add    新建任务（text: 任务文本，默认不进明细，仅用于活跃度）
  * - pomodoro    完成一次专注（text: 专注 / 深度专注）
  * - goal_add    新建目标（text: 目标标题）
+ * - card_review 完成一轮闪卡复习（text: 卡组名 · 张数）
  *
- * 存 localStorage（游客可用），登录后经 scheduleSync 同步到账户。
+ * 数据仅存服务端（登录态），本地以内存数组缓存；未登录时不记录。
  * 仅保留最近 800 条，避免无限增长。
  */
-import { scheduleSync } from './auth.js'
+import { loadRaw, saveRaw } from './data.js'
 
 export const ACTIVITY_KEY = 'deepsea.activity.v1'
 const MAX_ITEMS = 800
@@ -20,59 +21,49 @@ export const ACTIVITY_LABELS = {
   task_add: '新建任务',
   pomodoro: '完成专注',
   goal_add: '新建目标',
+  card_review: '复习闪卡',
 }
 
-function readAll() {
-  try {
-    const raw = localStorage.getItem(ACTIVITY_KEY)
-    const list = raw ? JSON.parse(raw) : []
-    return Array.isArray(list) ? list : []
-  } catch {
-    return []
+let list = []
+let loaded = false
+let loadPromise = null
+
+/** 从服务端加载活动记录到内存（幂等，并发只请求一次） */
+export async function loadActivityAsync() {
+  if (loaded) return list
+  if (loadPromise) return loadPromise
+  loadPromise = (async () => {
+    const raw = await loadRaw(ACTIVITY_KEY, '[]')
+    try {
+      const parsed = JSON.parse(raw)
+      list = Array.isArray(parsed) ? parsed : []
+    } catch {
+      list = []
+    }
+    loaded = true
+    return list
+  })()
+  return loadPromise
+}
+
+/** 追加一条活动记录（未登录时静默跳过） */
+export async function logActivity(type, text = '') {
+  if (!loaded) {
+    try {
+      await loadActivityAsync()
+    } catch {
+      return
+    }
   }
+  list.push({ t: Date.now(), type, text: String(text).slice(0, 80) })
+  // 超出上限只保留最新的部分
+  list = list.slice(-MAX_ITEMS)
+  saveRaw(ACTIVITY_KEY, JSON.stringify(list))
 }
 
-function writeAll(list) {
-  const raw = JSON.stringify(list)
-  localStorage.setItem(ACTIVITY_KEY, raw)
-  scheduleSync(ACTIVITY_KEY, raw)
-}
-
-/** 追加一条活动记录 */
-export function logActivity(type, text = '') {
-  try {
-    const list = readAll()
-    list.push({ t: Date.now(), type, text: String(text).slice(0, 80) })
-    // 超出上限只保留最新的部分
-    writeAll(list.slice(-MAX_ITEMS))
-  } catch {
-    /* 存储不可用时静默忽略，不影响主流程 */
-  }
-}
-
+/** 同步返回内存中的活动记录（按时间倒序） */
 export function loadActivity() {
-  return readAll().sort((a, b) => b.t - a.t)
-}
-
-/** 本地活动与服务端活动按时间戳+类型去重合并（登录 hydrate 时调用） */
-export function mergeActivity(remoteRaw) {
-  let remote = []
-  try {
-    const parsed = JSON.parse(remoteRaw)
-    if (Array.isArray(parsed)) remote = parsed
-  } catch {
-    remote = []
-  }
-  const seen = new Set()
-  const merged = []
-  for (const item of [...readAll(), ...remote]) {
-    const sig = `${item.t}|${item.type}|${item.text ?? ''}`
-    if (seen.has(sig)) continue
-    seen.add(sig)
-    merged.push(item)
-  }
-  merged.sort((a, b) => a.t - b.t)
-  writeAll(merged.slice(-MAX_ITEMS))
+  return [...list].sort((a, b) => b.t - a.t)
 }
 
 /* ---------- 个人中心使用的派生统计（全部基于真实数据） ---------- */

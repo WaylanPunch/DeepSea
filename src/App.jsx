@@ -7,6 +7,7 @@ import Goals from './pages/Goals.jsx'
 import Pomodoro from './pages/Pomodoro.jsx'
 import Schedule from './pages/Schedule.jsx'
 import Calendar from './pages/Calendar.jsx'
+import Flashcards from './pages/Flashcards.jsx'
 import Profile from './pages/Profile.jsx'
 import Login from './pages/Login.jsx'
 import { boot } from './lib/auth.js'
@@ -92,6 +93,7 @@ function App() {
       '#/pomodoro': '深海工作区 — 番茄时钟',
       '#/schedule': '深海工作区 — 课程表',
       '#/calendar': '深海工作区 — 行程表',
+      '#/flashcards': '深海工作区 — 闪卡',
       '#/profile': '深海工作区 — 个人中心',
       '#/login': '深海工作区 — 登录',
     }
@@ -110,6 +112,7 @@ function App() {
   const isPomodoro = route === '#/pomodoro'
   const isSchedule = route === '#/schedule'
   const isCalendar = route === '#/calendar'
+  const isFlashcards = route === '#/flashcards'
   const isProfile = route === '#/profile'
   const isLogin = route === '#/login'
 
@@ -137,6 +140,8 @@ function App() {
         <Schedule />
       ) : isCalendar ? (
         <Calendar />
+      ) : isFlashcards ? (
+        <Flashcards />
       ) : isProfile ? (
         <Profile />
       ) : isLogin ? (
@@ -144,7 +149,7 @@ function App() {
       ) : (
         <Home />
       )}
-      <Footer route={route} />
+      <Footer />
     </>
   )
 }

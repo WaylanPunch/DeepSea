@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { scheduleSync } from '../lib/auth.js'
+import { loadJSON, saveJSON } from '../lib/data.js'
+import TimePicker from '../components/TimePicker.jsx'
 
 const CALENDAR_KEY = 'deepsea.calendar.v1'
 
@@ -32,13 +33,7 @@ function normalize(parsed) {
   }
 }
 
-function loadData() {
-  try {
-    const raw = localStorage.getItem(CALENDAR_KEY)
-    if (raw) return normalize(JSON.parse(raw))
-  } catch {
-    /* 忽略解析失败 */
-  }
+function defaultData() {
   return { settings: { ...DEFAULT_SETTINGS }, events: [] }
 }
 
@@ -137,12 +132,12 @@ function EventModal({ event, onSave, onDelete, onClose }) {
       </div>
       <div className="cl-field-row">
         <Field label="开始时间">
-          <input className="cl-input" type="time" value={form.startTime}
-            onChange={(e) => set('startTime', e.target.value)} />
+          <TimePicker value={form.startTime}
+            onChange={(v) => set('startTime', v)} />
         </Field>
         <Field label="结束时间">
-          <input className="cl-input" type="time" value={form.endTime}
-            onChange={(e) => set('endTime', e.target.value)} />
+          <TimePicker value={form.endTime}
+            onChange={(v) => set('endTime', v)} />
         </Field>
       </div>
       <Field label="备注">
@@ -166,7 +161,7 @@ function EventModal({ event, onSave, onDelete, onClose }) {
 /* ---------- 主页面 ---------- */
 
 function Calendar() {
-  const [data, setData] = useState(loadData)
+  const [data, setData] = useState(defaultData)
   const [modal, setModal] = useState(null) // null | { date } | { event }
   const [cursor, setCursor] = useState(() => {
     const now = new Date()
@@ -174,10 +169,20 @@ function Calendar() {
   })
   const [now] = useState(() => new Date())
 
+  // 挂载时从服务端拉取行程（未登录则用默认空数据）
+  useEffect(() => {
+    let cancelled = false
+    loadJSON(CALENDAR_KEY, null).then((raw) => {
+      if (!cancelled) setData(raw ? normalize(raw) : defaultData())
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const commit = (next) => {
     setData(next)
-    localStorage.setItem(CALENDAR_KEY, JSON.stringify(next))
-    scheduleSync(CALENDAR_KEY, JSON.stringify(next))
+    saveJSON(CALENDAR_KEY, next)
   }
 
   const { events } = data

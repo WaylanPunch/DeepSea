@@ -34,6 +34,7 @@ const DATA_KEYS = new Set([
   'deepsea.schedule.v1',
   'deepsea.calendar.v1',
   'deepsea.activity.v1',
+  'deepsea.cards.v1',
 ])
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/
@@ -147,6 +148,42 @@ async function handleLogin(req, res) {
 function handleLogout(req, res) {
   const auth = authenticate(req)
   if (auth) stmts.deleteSession.run(auth.token)
+  return sendJson(res, 200, { ok: true })
+}
+
+/**
+ * 忘记密码：凭「账户名 + 绑定邮箱」自助重置。
+ * 无邮件服务，邮箱即身份凭证；成功后清除该账户全部会话，需用新密码重新登录。
+ */
+async function handleResetPassword(req, res) {
+  const body = await readJsonBody(req)
+  const account = String(body.account ?? '').trim()
+  const email = String(body.email ?? '').trim()
+  const newPassword = String(body.newPassword ?? '')
+
+  if (!account || !email) {
+    return sendJson(res, 400, { error: '请输入账户名和绑定的邮箱' })
+  }
+  if (newPassword.length < 6 || newPassword.length > 64) {
+    return sendJson(res, 400, { error: '密码长度需为 6–64 位' })
+  }
+
+  const user =
+    stmts.findByAccount.get(account, account) ??
+    stmts.findByAccount.get(account, account.toLowerCase())
+  if (!user) {
+    return sendJson(res, 404, { error: '账户不存在' })
+  }
+  if (!user.email) {
+    return sendJson(res, 400, { error: '该账户未绑定邮箱，无法自助找回，请联系管理员' })
+  }
+  if (String(user.email).toLowerCase() !== email.toLowerCase()) {
+    return sendJson(res, 400, { error: '邮箱与账户不匹配' })
+  }
+
+  const { salt, hash } = hashPassword(newPassword)
+  updateUserPassword.run(hash, salt, user.id)
+  stmts.deleteUserSessions.run(user.id)
   return sendJson(res, 200, { ok: true })
 }
 
@@ -280,6 +317,35 @@ async function handlePutData(req, res) {
 
   stmts.upsertData.run(auth.userId, key, value, Date.now())
   projectToStructured(auth.userId, key, value)
+  return sendJson(res, 200, { ok: true })
+}
+
+/**
+ * DELETE /api/data — 清除当前用户的全部个人数据（隐私选项）。
+ * 仅删除业务数据（任务/目标/番茄/课程表/行程/活动记录），
+ * 保留 users 中的个人资料与登录会话。
+ */
+function handleClearData(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+
+  db.exec('BEGIN')
+  try {
+    // app_data 是云同步的真实数据源，先清；
+    // 其余为结构化投影（goals 级联删 krs/kr_tasks，courses 级联删 schedule_cells）
+    stmts.clearUserData.run(auth.userId)
+    stmts.deleteUserTodos.run(auth.userId)
+    stmts.deleteUserGoals.run(auth.userId)
+    stmts.deleteUserPomodoroDays.run(auth.userId)
+    stmts.deleteUserCourses.run(auth.userId)
+    stmts.deleteUserScheduleSettings.run(auth.userId)
+    stmts.deleteUserCalendarEvents.run(auth.userId)
+    stmts.deleteUserDecks.run(auth.userId)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
   return sendJson(res, 200, { ok: true })
 }
 
@@ -455,6 +521,75 @@ function projectToStructured(userId, key, value) {
         throw err
       }
     }
+
+    if (key === 'deepsea.cards.v1' && parsed && typeof parsed === 'object') {
+      db.exec('BEGIN')
+      try {
+        const decks = Array.isArray(parsed.decks) ? parsed.decks : []
+        const cards = Array.isArray(parsed.cards) ? parsed.cards : []
+        // 删除 decks 会级联清空 cards，随后整体重建
+        stmts.deleteUserDecks.run(userId)
+        const validDeckIds = new Set()
+        decks.forEach((d, index) => {
+          if (!d?.id || !d?.name) return
+          const did = String(d.id)
+          validDeckIds.add(did)
+          stmts.insertDeck.run(
+            userId,
+            did,
+            String(d.name),
+            String(d.note || ''),
+            index,
+            Number(d.createdAt) || 0,
+            now,
+          )
+        })
+        for (const c of cards) {
+          if (!c?.id || !validDeckIds.has(String(c.deckId))) continue
+          const type = ['flash', 'choice', 'word'].includes(c.type) ? c.type : 'flash'
+          // 按卡型提取内容字段，整体存为 JSON；调度字段平铺便于按到期时间查询
+          let content = {}
+          if (type === 'flash') {
+            content = { q: String(c.q || ''), a: String(c.a || ''), source: String(c.source || '') }
+          } else if (type === 'choice') {
+            content = {
+              q: String(c.q || ''),
+              options: Array.isArray(c.options)
+                ? c.options.map((o) => ({ key: String(o?.key || ''), text: String(o?.text || '') }))
+                : [],
+              answer: String(c.answer || ''),
+              explain: String(c.explain || ''),
+            }
+          } else {
+            content = {
+              word: String(c.word || ''),
+              phonetic: String(c.phonetic || ''),
+              pos: String(c.pos || ''),
+              meaning: String(c.meaning || ''),
+              example: String(c.example || ''),
+            }
+          }
+          stmts.insertCard.run(
+            userId,
+            String(c.id),
+            String(c.deckId),
+            type,
+            JSON.stringify(content),
+            Number(c.ef) || 2.5,
+            Number(c.interval) || 0,
+            Number(c.reps) || 0,
+            Number(c.lapses) || 0,
+            Number(c.due) || 0,
+            Number(c.createdAt) || 0,
+            now,
+          )
+        }
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+    }
   } catch (err) {
     // 投影失败不影响主同步：JSON 仍保存在 app_data，仅记录日志
     console.error(`结构化投影失败 user=${userId} key=${key}:`, err.message)
@@ -527,11 +662,13 @@ const server = createServer(async (req, res) => {
   try {
     if (pathname === '/api/register' && method === 'POST') return await handleRegister(req, res)
     if (pathname === '/api/login' && method === 'POST') return await handleLogin(req, res)
+    if (pathname === '/api/reset-password' && method === 'POST') return await handleResetPassword(req, res)
     if (pathname === '/api/logout' && method === 'POST') return handleLogout(req, res)
     if (pathname === '/api/me' && method === 'GET') return handleMe(req, res)
     if (pathname === '/api/me' && method === 'PATCH') return await handlePatchMe(req, res)
     if (pathname === '/api/data' && method === 'GET') return handleGetData(req, res)
     if (pathname === '/api/data' && method === 'PUT') return await handlePutData(req, res)
+    if (pathname === '/api/data' && method === 'DELETE') return handleClearData(req, res)
     if (pathname.startsWith('/api/')) return sendJson(res, 404, { error: 'not found' })
 
     // 生产模式托管前端；开发模式未构建 dist 时给出提示

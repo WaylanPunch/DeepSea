@@ -1,27 +1,15 @@
 /**
- * 前端鉴权与个人数据同步层。
+ * 前端鉴权层。
  *
  * 设计要点：
  * - 登录态：token / user 存 localStorage（同源页面共享），请求带 Bearer 头
- * - 数据模型：四个数据键（任务清单 / 目标 / 番茄统计 / 活动记录）原本读写
- *   localStorage，登录后由 hydrate() 把服务端数据灌回 localStorage，页面逻辑零改动；
- *   页面写入时调 scheduleSync() 防抖 PUT 回服务端
- * - 游客模式：未登录时所有同步调用静默跳过，应用完全可离线使用
+ * - 业务数据（任务/目标/番茄/课程表/行程/活动）不再使用 localStorage，
+ *   统一由 lib/data.js 走服务端 API；未登录时不持久化
  */
-import { mergeActivity, ACTIVITY_KEY } from './activity.js'
+import { cancelPendingSaves, invalidateCache } from './data.js'
 
 const TOKEN_KEY = 'deepsea.token'
 const USER_KEY = 'deepsea.user'
-
-/** 需要与服务端同步的个人数据键（与后端白名单一致） */
-export const DATA_KEYS = [
-  'task-index.todos.v1',
-  'deepsea.goals.v1',
-  'task-index.pomodoro.v1',
-  'deepsea.schedule.v1',
-  'deepsea.calendar.v1',
-  ACTIVITY_KEY,
-]
 
 /* ---------- 极简外部 store（供 useSyncExternalStore 订阅） ---------- */
 
@@ -100,13 +88,23 @@ export async function login({ account, password }) {
   setSession(body.token, body.user)
 }
 
+/** 忘记密码：凭账户名 + 绑定邮箱重置；不建立会话，需重新登录 */
+export async function resetPassword({ account, email, newPassword }) {
+  await api('/api/reset-password', {
+    method: 'POST',
+    body: JSON.stringify({ account, email, newPassword }),
+  })
+}
+
 export async function logout() {
-  // 无论接口成败都清空本地会话
+  // 无论登出接口成败都清空本地会话
   try {
     await api('/api/logout', { method: 'POST' })
   } catch {
     /* 忽略网络错误 */
   }
+  // 数据层缓存作废，避免下一个登录账号读到旧数据
+  invalidateCache()
   setSession(null, null)
 }
 
@@ -126,8 +124,8 @@ export async function updateMe(patch) {
 }
 
 /**
- * 应用启动时校验已保存的 token：
- * 有效则拉取个人数据；失效则清除登录态。
+ * 应用启动时校验已保存的 token：有效则保留登录态，失效则清除。
+ * 业务数据由各页面按需从服务端拉取，不在此处统一加载。
  */
 export async function boot() {
   if (!token) return
@@ -135,60 +133,22 @@ export async function boot() {
     const me = await api('/api/me')
     user = me.user
     localStorage.setItem(USER_KEY, JSON.stringify(user))
-    await hydrate()
     emit()
   } catch {
+    invalidateCache()
     setSession(null, null)
   }
 }
 
-/* ---------- 个人数据同步 ---------- */
-
 /**
- * 从服务端拉取全部个人数据写回 localStorage。
- * 首次登录迁移：服务端没有但本地已有的数据，自动上传合并。
+ * 清除当前账户的全部个人数据（隐私选项，需二次确认后调用）：
+ * 先取消防抖中的写入，再服务端 DELETE /api/data + 作废本地缓存。
+ * 登录态与个人资料（token/user）保留不受影响。
  */
-export async function hydrate() {
-  if (!token) return
-  const { data = {} } = await api('/api/data')
-
-  for (const key of DATA_KEYS) {
-    if (key in data) {
-      if (key === ACTIVITY_KEY) {
-        // 活动记录按时间戳去重合并，避免多端之间互相覆盖
-        mergeActivity(data[key])
-      } else {
-        localStorage.setItem(key, data[key])
-      }
-    } else if (localStorage.getItem(key) !== null) {
-      // 新登录账号：本地游客数据迁移到账户
-      // 直接 await，保证刷新前上传完成
-      // eslint-disable-next-line no-await-in-loop
-      await api('/api/data', {
-        method: 'PUT',
-        body: JSON.stringify({ key, value: localStorage.getItem(key) }),
-      })
-    }
-  }
-}
-
-// 按 key 独立防抖，避免连续输入时频繁请求
-const timers = new Map()
-
-export function scheduleSync(key, value) {
-  if (!token || !DATA_KEYS.includes(key)) return
-  const old = timers.get(key)
-  if (old) clearTimeout(old)
-  timers.set(
-    key,
-    setTimeout(() => {
-      timers.delete(key)
-      api('/api/data', {
-        method: 'PUT',
-        body: JSON.stringify({ key, value }),
-      }).catch(() => {
-        /* 同步失败静默忽略，本地数据不丢；下次写入会重试 */
-      })
-    }, 600),
-  )
+export async function clearAllData() {
+  // 必须先取消挂起的防抖写入，否则 DELETE 后旧数据会被重新 PUT 回服务端
+  cancelPendingSaves()
+  await api('/api/data', { method: 'DELETE' })
+  invalidateCache()
+  emit()
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { scheduleSync } from '../lib/auth.js'
+import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
 
 const DURATIONS = {
@@ -25,12 +25,15 @@ function todayKey() {
   ).padStart(2, '0')}`
 }
 
-function loadStats() {
-  const empty = { date: todayKey(), focusDone: 0, breaks: 0 }
+function emptyStats() {
+  return { date: todayKey(), focusDone: 0, breaks: 0 }
+}
+
+function parseStats(raw) {
+  const empty = emptyStats()
   try {
-    const raw = localStorage.getItem(STAT_KEY)
-    if (!raw) return empty
-    const parsed = JSON.parse(raw)
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!parsed) return empty
     // 跨天自动归零
     return parsed.date === empty.date
       ? { ...empty, ...parsed }
@@ -79,7 +82,18 @@ function Pomodoro() {
   const [remaining, setRemaining] = useState(DURATIONS.focus)
   const [running, setRunning] = useState(false)
   const [muted, setMuted] = useState(false)
-  const [stats, setStats] = useState(loadStats)
+  const [stats, setStats] = useState(emptyStats)
+
+  // 挂载时从服务端拉取今日统计（未登录则为空）
+  useEffect(() => {
+    let cancelled = false
+    loadJSON(STAT_KEY, null).then((raw) => {
+      if (!cancelled) setStats(parseStats(raw))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const endAtRef = useRef(0)
   const finishedRef = useRef(false)
@@ -97,8 +111,7 @@ function Pomodoro() {
       const next = { ...statsRef.current, focusDone }
       statsRef.current = next
       setStats(next)
-      localStorage.setItem(STAT_KEY, JSON.stringify(next))
-      scheduleSync(STAT_KEY, JSON.stringify(next))
+      saveJSON(STAT_KEY, next)
       logActivity('pomodoro', finishedMode === 'deep' ? '深度专注' : '专注')
       // 每 4 个专注（含深度）后进入长休息
       const restMode = focusDone % LONG_EVERY === 0 ? 'long' : 'short'
@@ -162,8 +175,7 @@ function Pomodoro() {
   const interrupt = () => {
     const next = { ...statsRef.current, breaks: statsRef.current.breaks + 1 }
     statsRef.current = next
-    localStorage.setItem(STAT_KEY, JSON.stringify(next))
-    scheduleSync(STAT_KEY, JSON.stringify(next))
+    saveJSON(STAT_KEY, next)
     setStats(next)
     reset()
   }

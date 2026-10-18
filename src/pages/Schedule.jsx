@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { scheduleSync } from '../lib/auth.js'
+import { loadJSON, saveJSON } from '../lib/data.js'
+import TimePicker from '../components/TimePicker.jsx'
 
 const SCHEDULE_KEY = 'deepsea.schedule.v1'
 
@@ -53,13 +54,7 @@ function normalize(parsed) {
   }
 }
 
-function loadData() {
-  try {
-    const raw = localStorage.getItem(SCHEDULE_KEY)
-    if (raw) return normalize(JSON.parse(raw))
-  } catch {
-    /* 忽略解析失败 */
-  }
+function defaultData() {
   return { settings: { ...DEFAULT_SETTINGS }, courses: [], cells: {} }
 }
 
@@ -203,11 +198,9 @@ function SettingsModal({ settings, onSave, onClose }) {
       </div>
       <div className="sc-field-row">
         <Field label="第一节开始时间">
-          <input
-            className="sc-input"
-            type="time"
+          <TimePicker
             value={form.startTime}
-            onChange={(e) => set('startTime', e.target.value)}
+            onChange={(v) => set('startTime', v)}
           />
         </Field>
         <Field label="单节时长（分钟）">
@@ -275,12 +268,10 @@ function SettingsModal({ settings, onSave, onClose }) {
           </select>
         </Field>
         <Field label="早自习开始时间">
-          <input
-            className="sc-input"
-            type="time"
+          <TimePicker
             value={form.morningTime}
             disabled={!form.morningStudy}
-            onChange={(e) => set('morningTime', e.target.value)}
+            onChange={(v) => set('morningTime', v)}
           />
         </Field>
         <Field label="早自习时长（分钟）">
@@ -309,12 +300,10 @@ function SettingsModal({ settings, onSave, onClose }) {
           </select>
         </Field>
         <Field label="晚自习开始时间">
-          <input
-            className="sc-input"
-            type="time"
+          <TimePicker
             value={form.eveningTime}
             disabled={!form.eveningStudy}
-            onChange={(e) => set('eveningTime', e.target.value)}
+            onChange={(v) => set('eveningTime', v)}
           />
         </Field>
         <Field label="晚自习时长（分钟）">
@@ -556,7 +545,7 @@ function CellPickerModal({ courses, currentId, onPick, onClear, onClose }) {
 /* ---------- 主页面 ---------- */
 
 function Schedule() {
-  const [data, setData] = useState(loadData)
+  const [data, setData] = useState(defaultData)
   const [modal, setModal] = useState(null) // 'settings' | 'library' | { day, period }
   const [now, setNow] = useState(() => new Date())
 
@@ -565,10 +554,20 @@ function Schedule() {
     return () => clearInterval(timer)
   }, [])
 
+  // 挂载时从服务端拉取课表（未登录则用默认空数据）
+  useEffect(() => {
+    let cancelled = false
+    loadJSON(SCHEDULE_KEY, null).then((raw) => {
+      if (!cancelled) setData(raw ? normalize(raw) : defaultData())
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const commit = (next) => {
     setData(next)
-    localStorage.setItem(SCHEDULE_KEY, JSON.stringify(next))
-    scheduleSync(SCHEDULE_KEY, JSON.stringify(next))
+    saveJSON(SCHEDULE_KEY, next)
   }
 
   const { settings, courses, cells } = data
