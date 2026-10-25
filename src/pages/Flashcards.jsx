@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
 import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
@@ -51,6 +51,9 @@ function nextEf(ef, q) {
   return Math.max(1.3, (ef || 2.5) + 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
 }
 
+/** 「简单」额外奖励系数：让 q=5 的间隔始终长于「良好」，避免两者显示相同天数 */
+const EASY_BONUS = 1.3
+
 /** 应用一次评分，返回卡片的调度字段（不修改原对象） */
 function schedule(card, q, now = Date.now()) {
   if (q < 3) {
@@ -65,8 +68,9 @@ function schedule(card, q, now = Date.now()) {
   }
   const ef = nextEf(card.ef, q)
   const reps = (card.reps || 0) + 1
-  const interval =
+  const base =
     reps === 1 ? 1 : reps === 2 ? 6 : Math.max(Math.round((card.interval || 1) * ef), 1)
+  const interval = Math.max(1, q === 5 ? Math.ceil(base * EASY_BONUS) : base)
   return { ef, reps, interval, lapses: card.lapses || 0, due: now + interval * DAY_MS }
 }
 
@@ -183,6 +187,46 @@ function ReviewSession({ deck, cards, onGrade, onExit, queueIds = null, embedded
   // 单词卡「普通 / 例句」直接展示全部内容，无需翻面即可评分
   const wordDirect = card && card.type === 'word' && wordMode !== 'spell'
 
+  // 键盘快捷键：空格 / 回车翻面，1–4 分别对应忘了 / 困难 / 良好 / 简单
+  const actionsRef = useRef(null)
+  useEffect(() => {
+    actionsRef.current = {
+      flip,
+      grade: handleGrade,
+      canFlip: Boolean(isFlashLike),
+      canGrade: Boolean(revealed || wordDirect),
+    }
+  })
+  useEffect(() => {
+    const onKey = (e) => {
+      const el = e.target
+      if (el instanceof HTMLElement) {
+        if (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return
+      }
+      const actions = actionsRef.current
+      if (!actions) return
+      if (e.key === ' ' || e.key === 'Enter') {
+        // 焦点在按钮或卡片上时交给原生行为，避免一次按键翻两次
+        if (
+          el instanceof HTMLElement &&
+          (el.tagName === 'BUTTON' || el.closest('[role="button"]'))
+        ) {
+          return
+        }
+        if (!actions.canFlip) return
+        e.preventDefault()
+        actions.flip()
+        return
+      }
+      if (actions.canGrade && /^[1-4]$/.test(e.key)) {
+        e.preventDefault()
+        actions.grade([1, 3, 4, 5][Number(e.key) - 1])
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const spellChars = card && card.type === 'word' ? card.word.split('') : []
 
   const Root = embedded ? 'div' : 'main'
@@ -251,7 +295,7 @@ function ReviewSession({ deck, cards, onGrade, onExit, queueIds = null, embedded
                   <div className="fc-face" key="front">
                     <span className="fc-badge">正面 · 提问</span>
                     <p className="fc-q">{card.q}</p>
-                    <span className="fc-foot">点击卡片翻面 →</span>
+                    <span className="fc-foot">点击卡片或按空格翻面 →</span>
                   </div>
                 )}
               </div>
@@ -405,18 +449,26 @@ function ReviewSession({ deck, cards, onGrade, onExit, queueIds = null, embedded
 
           {/* 评分按钮 —— 翻面 / 作答 / 单词卡直展后出现 */}
           {(revealed || wordDirect) && (
-            <div className="fc-grades">
-              {GRADES.map((g) => (
-                <button
-                  key={g.q}
-                  className={`fc-grade${g.q < 3 ? ' again' : ''}`}
-                  onClick={() => handleGrade(g.q)}
-                >
-                  <span className="fc-grade-label">{g.label}</span>
-                  <span className="fc-grade-due">{previewDue(card, g.q)}后</span>
-                </button>
-              ))}
-            </div>
+            <>
+              <div className="fc-grades">
+                {GRADES.map((g, i) => (
+                  <button
+                    key={g.q}
+                    className={`fc-grade${g.q < 3 ? ' again' : ''}${
+                      g.q === 5 ? ' easy' : ''
+                    }`}
+                    title={`${g.label}（快捷键 ${i + 1}）`}
+                    onClick={() => handleGrade(g.q)}
+                  >
+                    <span className="fc-grade-label">{g.label}</span>
+                    <span className="fc-grade-due">{previewDue(card, g.q)}后</span>
+                  </button>
+                ))}
+              </div>
+              <p className="fc-kbd-hint">
+                按 1–4 评分{isFlashLike ? ' · 空格翻面' : ''}
+              </p>
+            </>
           )}
         </>
       ) : (
@@ -823,10 +875,13 @@ function Flashcards() {
         <input
           value={deckText}
           onChange={(e) => setDeckText(e.target.value)}
-          placeholder="新建卡组名称，如：考研英语 · 核心词汇，回车创建"
+          placeholder="新建卡组，如：考研英语 · 核心词汇"
           maxLength={40}
         />
-        <button type="submit">新建卡组</button>
+        <button type="submit">
+          新建卡组
+          <span className="gm-add-enter" aria-hidden="true">↵</span>
+        </button>
       </form>
 
       {store.decks.length === 0 ? (

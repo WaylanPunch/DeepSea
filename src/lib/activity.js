@@ -7,6 +7,7 @@
  * - pomodoro    完成一次专注（text: 专注 / 深度专注）
  * - goal_add    新建目标（text: 目标标题）
  * - card_review 完成一轮闪卡复习（text: 卡组名 · 张数）
+ * - note_add    新建笔记（text: 笔记标题）
  *
  * 数据仅存服务端（登录态），本地以内存数组缓存；未登录时不记录。
  * 仅保留最近 800 条，避免无限增长。
@@ -22,6 +23,7 @@ export const ACTIVITY_LABELS = {
   pomodoro: '完成专注',
   goal_add: '新建目标',
   card_review: '复习闪卡',
+  note_add: '新建笔记',
 }
 
 let list = []

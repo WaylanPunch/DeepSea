@@ -180,6 +180,26 @@ function Pomodoro() {
     reset()
   }
 
+  // 保存最新的开始 / 暂停函数，供空格键调用，避免键盘监听频繁重绑
+  const actionsRef = useRef({ start: () => {}, pause: () => {} })
+  useEffect(() => {
+    actionsRef.current = { start, pause }
+  })
+
+  // 空格键开始 / 暂停（聚焦在按钮或输入框上时交给原生行为）
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.code !== 'Space' || e.repeat) return
+      const tag = document.activeElement?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A') return
+      e.preventDefault()
+      if (running) actionsRef.current.pause()
+      else actionsRef.current.start()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [running])
+
   const progress = 1 - remaining / DURATIONS[mode]
   const current = MODES.find((m) => m.key === mode)
   const isRest = !FOCUS_MODES.includes(mode)
@@ -209,6 +229,7 @@ function Pomodoro() {
             onClick={() => switchMode(m.key)}
           >
             {m.label}
+            <span className="pomo-tab-min">{DURATIONS[m.key] / 60}m</span>
           </button>
         ))}
       </div>
@@ -252,6 +273,8 @@ function Pomodoro() {
         <button
           className={`pomo-btn-main${running ? ' pause' : ''}`}
           onClick={running ? pause : start}
+          title={running ? '空格键暂停' : '空格键开始'}
+          aria-keyshortcuts="Space"
         >
           {running ? '暂停' : remaining < DURATIONS[mode] ? '继续' : '开始'}
         </button>
@@ -262,10 +285,17 @@ function Pomodoro() {
 
       <div className="pomo-utils">
         <button
+          type="button"
+          role="switch"
+          aria-checked={!muted}
           className={`pomo-sound${muted ? ' off' : ''}`}
           onClick={() => setMuted((v) => !v)}
+          title={muted ? '提示音已关闭' : '计时结束时播放提示音'}
         >
-          {muted ? '提示音 关' : '提示音 开'}
+          <span>提示音</span>
+          <span className="pomo-switch" aria-hidden="true">
+            <span className="pomo-switch-thumb" />
+          </span>
         </button>
         {FOCUS_MODES.includes(mode) && !running && (
           <span className="pomo-next">
@@ -277,15 +307,27 @@ function Pomodoro() {
       <dl className="pomo-stats">
         <div className="pomo-stat">
           <dt>今日番茄</dt>
-          <dd>{String(stats.focusDone).padStart(2, '0')}</dd>
+          <dd>{stats.focusDone}</dd>
         </div>
         <div className="pomo-stat">
           <dt>中断次数</dt>
-          <dd>{String(stats.breaks).padStart(2, '0')}</dd>
+          <dd>{stats.breaks}</dd>
         </div>
         <div className="pomo-stat">
           <dt>当前阶段</dt>
-          <dd>{(stats.focusDone % LONG_EVERY) + 1} / {LONG_EVERY}</dd>
+          <dd
+            className="pomo-stage-dd"
+            title={`当前阶段 ${(stats.focusDone % LONG_EVERY) + 1} / ${LONG_EVERY}`}
+          >
+            {Array.from({ length: LONG_EVERY }).map((_, i) => (
+              <span
+                key={i}
+                className={`pomo-stage-block${
+                  i < stats.focusDone % LONG_EVERY ? ' on' : ''
+                }`}
+              />
+            ))}
+          </dd>
         </div>
       </dl>
     </main>

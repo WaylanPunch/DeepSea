@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 
-function TaskItem({ todo, index, onToggle, onRemove, onEdit }) {
+function TaskItem({ todo, index, goalTitle, onToggle, onRemove, onEdit }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(todo.text)
   const inputRef = useRef(null)
@@ -64,6 +64,12 @@ function TaskItem({ todo, index, onToggle, onRemove, onEdit }) {
       ) : (
         <span className="task-text" onDoubleClick={startEdit}>
           {todo.text}
+        </span>
+      )}
+
+      {!editing && goalTitle && (
+        <span className="task-goal" title={`关联目标：${goalTitle}`}>
+          → {goalTitle}
         </span>
       )}
 

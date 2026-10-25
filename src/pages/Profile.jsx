@@ -806,11 +806,12 @@ function ClearDataModal({ onClose }) {
         <div className="sc-modal-body">
           <p className="pf-clear-warn">此操作将永久删除你账户下的全部使用数据，且不可恢复。</p>
           <ul className="pf-clear-list">
-            <li>任务清单</li>
-            <li>目标与关键结果</li>
+            <li>目标、关键结果与任务清单</li>
             <li>番茄钟统计</li>
             <li>课程表</li>
             <li>行程表</li>
+            <li>闪卡与复习进度</li>
+            <li>笔记速记</li>
             <li>工作记录与活跃天数</li>
           </ul>
           <p className="pf-clear-note">
@@ -912,7 +913,14 @@ function Settings({ user, onLogout }) {
 
 export default function Profile() {
   const user = useSyncExternalStore(authStore.subscribe, authStore.getUser)
-  const [section, setSection] = useState('dashboard')
+  // 支持从导航下拉菜单深链到指定子模块（仪表盘 / 工作记录 / 账号设置）
+  const [section, setSection] = useState(() => {
+    const target = sessionStorage.getItem('deepsea.profile.section')
+    sessionStorage.removeItem('deepsea.profile.section')
+    return target === 'dashboard' || target === 'activity' || target === 'settings'
+      ? target
+      : 'dashboard'
+  })
 
   // 仪表盘与记录以服务端为真实来源（未登录则全部为空）；
   // 资料更新由 authStore 订阅自动驱动重渲染，无需额外刷新标记

@@ -115,3 +115,21 @@ export function saveRaw(key, value) {
 export function saveJSON(key, value) {
   saveRaw(key, JSON.stringify(value))
 }
+
+/** 立即写入单个数据键（跳过 600ms 防抖），用于用户显式点击「保存」的场景 */
+export function flushSave(key) {
+  if (!authStore.isLoggedIn()) return
+  const pending = saveTimers.get(key)
+  if (pending) {
+    clearTimeout(pending)
+    saveTimers.delete(key)
+  }
+  const value = cache?.[key]
+  if (value === undefined) return
+  api('/api/data', {
+    method: 'PUT',
+    body: JSON.stringify({ key, value }),
+  }).catch(() => {
+    /* 同步失败静默忽略；后续写入会重试 */
+  })
+}

@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import Composer from '../components/Composer.jsx'
+import TaskItem from '../components/TaskItem.jsx'
 import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
 
 const GOALS_KEY = 'deepsea.goals.v1'
 const TODOS_KEY = 'task-index.todos.v1'
 const TODOS_EVENT = 'deepsea:todos-changed'
+
+const TODO_FILTERS = { all: '全部', active: '进行中', done: '已完成' }
 
 const PERIODS = [
   { key: 'month', label: '月度目标', en: 'MONTHLY' },
@@ -31,7 +35,7 @@ function goalProgress(goal, todoMap) {
 }
 
 /* ---------- 单条关键结果 ---------- */
-function KrRow({ goalId, kr, index, todoMap, todos, onPatch, onRemove }) {
+function KrRow({ kr, index, todoMap, todos, onPatch, onRemove }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(kr.text)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -160,8 +164,8 @@ function KrRow({ goalId, kr, index, todoMap, todos, onPatch, onRemove }) {
                 <div className="gm-picker-inner">
                   {todos.length === 0 ? (
                     <p className="gm-picker-empty">
-                      任务清单还是空的，先去
-                      <a href="#/todos"> 添加任务</a>
+                      任务清单还是空的，先去右侧
+                      <a href="#/goals"> 添加任务</a>
                     </p>
                   ) : (
                     <>
@@ -310,7 +314,6 @@ function GoalCard({ goal, index, todoMap, todos, onPatch, onRemove, onAddKr, onP
           {goal.krs.map((kr, i) => (
             <KrRow
               key={kr.id}
-              goalId={goal.id}
               kr={kr}
               index={i}
               todoMap={todoMap}
@@ -343,6 +346,7 @@ function Goals() {
   const [todos, setTodos] = useState([])
   const [period, setPeriod] = useState('month')
   const [goalText, setGoalText] = useState('')
+  const goalInputRef = useRef(null)
 
   // 挂载时从服务端拉取目标与任务（未登录则为空）
   useEffect(() => {
@@ -363,9 +367,23 @@ function Goals() {
     saveJSON(GOALS_KEY, goals)
   }, [goals])
 
-  // 任务清单页改动时，从服务端重新拉取任务以联动关键结果进度
+  // 标记本次 todos 更新来自事件同步，避免广播-同步形成无限循环
+  const syncingRef = useRef(false)
+
+  // 任务数据变更时保存并广播（同步触发的更新除外）
+  useEffect(() => {
+    if (syncingRef.current) {
+      syncingRef.current = false
+      return
+    }
+    saveJSON(TODOS_KEY, todos)
+    window.dispatchEvent(new Event(TODOS_EVENT))
+  }, [todos])
+
+  // 其他页面改动任务时同步刷新
   useEffect(() => {
     const sync = () => {
+      syncingRef.current = true
       loadJSON(TODOS_KEY, []).then((t) => setTodos(Array.isArray(t) ? t : []))
     }
     window.addEventListener(TODOS_EVENT, sync)
@@ -373,6 +391,21 @@ function Goals() {
   }, [])
 
   const todoMap = useMemo(() => new Map(todos.map((t) => [t.id, t])), [todos])
+
+  // 任务 → 所属目标标题，用于在任务行上直接标出归属
+  const todoGoalMap = useMemo(() => {
+    const map = new Map()
+    goals.forEach((g) =>
+      (g.krs || []).forEach((kr) =>
+        (kr.taskIds || []).forEach((id) => {
+          const titles = map.get(id) || []
+          if (!titles.includes(g.title)) titles.push(g.title)
+          map.set(id, titles)
+        }),
+      ),
+    )
+    return map
+  }, [goals])
 
   const periodGoals = useMemo(
     () => goals.filter((g) => g.period === period),
@@ -443,94 +476,238 @@ function Goals() {
       ),
     )
 
+  /* ---------- 任务清单功能 ---------- */
+  const [todoFilter, setTodoFilter] = useState('all')
+
+  const todoCounts = useMemo(() => {
+    const done = todos.filter((t) => t.done).length
+    return { all: todos.length, active: todos.length - done, done }
+  }, [todos])
+
+  const visibleTodos = useMemo(() => {
+    if (todoFilter === 'active') return todos.filter((t) => !t.done)
+    if (todoFilter === 'done') return todos.filter((t) => t.done)
+    return todos
+  }, [todos, todoFilter])
+
+  const addTodo = (text) => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    setTodos((prev) => [
+      { id: crypto.randomUUID(), text: trimmed, done: false },
+      ...prev,
+    ])
+    logActivity('task_add', trimmed)
+  }
+
+  const toggleTodo = (id) => {
+    const target = todos.find((t) => t.id === id)
+    if (target && !target.done) logActivity('task_done', target.text)
+    setTodos((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)),
+    )
+  }
+
+  const removeTodo = (id) => setTodos((prev) => prev.filter((t) => t.id !== id))
+
+  const editTodo = (id, text) => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, text: trimmed } : t)))
+  }
+
+  const clearDone = () => setTodos((prev) => prev.filter((t) => !t.done))
+
   const activePeriod = PERIODS.find((p) => p.key === period)
+
+  const goalTitleFor = (todoId) => {
+    const titles = todoGoalMap.get(todoId)
+    if (!titles || !titles.length) return ''
+    return titles.length > 1 ? `${titles[0]} +${titles.length - 1}` : titles[0]
+  }
 
   return (
     <div className="gm">
-      <header className="gm-head">
-        <p className="gm-caption">目标管理 / GOALS</p>
-        <h1 className="gm-title">
-          目标管理<span className="accent">。</span>
-        </h1>
-        <p className="gm-sub">
-          设定月度、季度与年度目标，用关键结果（KR）拆解为可衡量的进度。
-        </p>
-        <p className="gm-sub">
-          关键结果可与任务清单联动 —— 在清单里勾选完成的任务，会自动推进对应目标。
-        </p>
-      </header>
+      <div className="gm-main">
+        <header className="gm-head">
+          <p className="gm-caption">目标管理 / GOALS</p>
+          <h1 className="gm-title">
+            目标管理<span className="accent">。</span>
+          </h1>
+          <p className="gm-sub">
+            设定月度、季度与年度目标，用关键结果（KR）拆解为可衡量的进度。
+          </p>
+          <p className="gm-sub">
+            关键结果可与右侧任务清单联动 —— 勾选完成的任务，会自动推进对应目标。
+          </p>
+        </header>
 
-      <div className="gm-tabs" role="tablist" aria-label="目标周期">
-        {PERIODS.map((p) => {
-          const n = goals.filter((g) => g.period === p.key).length
-          return (
-            <button
-              key={p.key}
-              role="tab"
-              aria-selected={period === p.key}
-              className={`gm-tab${period === p.key ? ' on' : ''}`}
-              onClick={() => setPeriod(p.key)}
-            >
-              <span className="gm-tab-label">{p.label}</span>
-              <span className="gm-tab-en">{p.en}</span>
-              <span className="gm-tab-count">{String(n).padStart(2, '0')}</span>
-            </button>
-          )
-        })}
+        <div className="gm-tabs" role="tablist" aria-label="目标周期">
+          {PERIODS.map((p) => {
+            const n = goals.filter((g) => g.period === p.key).length
+            return (
+              <button
+                key={p.key}
+                role="tab"
+                aria-selected={period === p.key}
+                className={`gm-tab${period === p.key ? ' on' : ''}`}
+                onClick={() => setPeriod(p.key)}
+              >
+                <span className="gm-tab-label">{p.label}</span>
+                <span className="gm-tab-en">{p.en}</span>
+                <span className="gm-tab-count">{n}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="gm-stats">
+          <div className="gm-stat">
+            <span className="gm-stat-num">{stats.count}</span>
+            <span className="gm-stat-label">本周期目标</span>
+          </div>
+          <div className="gm-stat">
+            <span className="gm-stat-num">{stats.avg}%</span>
+            <span className="gm-stat-label">平均完成度</span>
+            <span className="gm-stat-bar" aria-hidden="true">
+              <span style={{ width: `${stats.avg}%` }} />
+            </span>
+          </div>
+          <div className="gm-stat">
+            <span className="gm-stat-num">{stats.done}</span>
+            <span className="gm-stat-label">已达成</span>
+          </div>
+        </div>
+
+        <form className="gm-add" onSubmit={addGoal}>
+          <span className="gm-add-tag">{activePeriod.en}</span>
+          <input
+            ref={goalInputRef}
+            value={goalText}
+            onChange={(e) => setGoalText(e.target.value)}
+            placeholder={`设定一个${activePeriod.label}…`}
+            maxLength={80}
+          />
+          <button type="submit">
+            新建目标
+            <span className="gm-add-enter" aria-hidden="true">↵</span>
+          </button>
+        </form>
+
+        {periodGoals.length === 0 ? (
+          <button
+            type="button"
+            className="gm-empty"
+            onClick={() => goalInputRef.current?.focus()}
+          >
+            <span className="gm-empty-num">0</span>
+            <span className="gm-empty-text">还没有{activePeriod.label}</span>
+            <span className="gm-empty-hint">
+              NO GOALS — 点击此处，在上方输入框写下第一个目标
+            </span>
+          </button>
+        ) : (
+          <div className="gm-list">
+            <AnimatePresence initial={false}>
+              {periodGoals.map((goal, i) => (
+                <GoalCard
+                  key={goal.id}
+                  goal={goal}
+                  index={i}
+                  todoMap={todoMap}
+                  todos={todos}
+                  onPatch={(patch) => patchGoal(goal.id, patch)}
+                  onRemove={() => removeGoal(goal.id)}
+                  onAddKr={(text) => addKr(goal.id, text)}
+                  onPatchKr={(krId, patch) => patchKr(goal.id, krId, patch)}
+                  onRemoveKr={(krId) => removeKr(goal.id, krId)}
+                />
+              ))}
+            </AnimatePresence>
+          </div>
+        )}
       </div>
 
-      <div className="gm-stats">
-        <div className="gm-stat">
-          <span className="gm-stat-num">{String(stats.count).padStart(2, '0')}</span>
-          <span className="gm-stat-label">本周期目标</span>
+      {/* ---------- 任务清单侧边栏 ---------- */}
+      <aside className="gm-side">
+        <div className="gm-todos-head">
+          <p className="gm-caption">任务清单 / TODOS</p>
+          <h2 className="gm-todos-title">
+            今日待办<span className="accent">。</span>
+          </h2>
+          <p className="gm-sub">
+            记录并管理日常事项，勾选完成可自动推进关联目标。
+          </p>
         </div>
-        <div className="gm-stat">
-          <span className="gm-stat-num">{stats.avg}%</span>
-          <span className="gm-stat-label">平均完成度</span>
-        </div>
-        <div className="gm-stat">
-          <span className="gm-stat-num">{String(stats.done).padStart(2, '0')}</span>
-          <span className="gm-stat-label">已达成</span>
-        </div>
-      </div>
 
-      <form className="gm-add" onSubmit={addGoal}>
-        <span className="gm-add-tag">{activePeriod.en}</span>
-        <input
-          value={goalText}
-          onChange={(e) => setGoalText(e.target.value)}
-          placeholder={`设定一个${activePeriod.label}，回车创建`}
-          maxLength={80}
-        />
-        <button type="submit">新建目标</button>
-      </form>
+        <Composer onAdd={addTodo} />
 
-      {periodGoals.length === 0 ? (
-        <div className="gm-empty">
-          <span className="gm-empty-num">00</span>
-          <p className="gm-empty-text">还没有{activePeriod.label}</p>
-          <span className="gm-empty-hint">NO GOALS — ADD ONE ABOVE</span>
-        </div>
-      ) : (
-        <div className="gm-list">
-          <AnimatePresence initial={false}>
-            {periodGoals.map((goal, i) => (
-              <GoalCard
-                key={goal.id}
-                goal={goal}
-                index={i}
-                todoMap={todoMap}
-                todos={todos}
-                onPatch={(patch) => patchGoal(goal.id, patch)}
-                onRemove={() => removeGoal(goal.id)}
-                onAddKr={(text) => addKr(goal.id, text)}
-                onPatchKr={(krId, patch) => patchKr(goal.id, krId, patch)}
-                onRemoveKr={(krId) => removeKr(goal.id, krId)}
-              />
+        <div className="gm-todos-toolbar">
+          <div className="gm-todos-filters" role="tablist" aria-label="任务筛选">
+            {Object.entries(TODO_FILTERS).map(([key, label]) => (
+              <button
+                key={key}
+                role="tab"
+                aria-selected={todoFilter === key}
+                className={`gm-todos-filter${todoFilter === key ? ' on' : ''}`}
+                onClick={() => setTodoFilter(key)}
+              >
+                {label}
+                <span className="gm-todos-filter-count">{todoCounts[key]}</span>
+              </button>
             ))}
-          </AnimatePresence>
+          </div>
+          {todoCounts.done > 0 && (
+            <button className="gm-todos-clear" onClick={clearDone}>
+              清除已完成 ×{todoCounts.done}
+            </button>
+          )}
         </div>
-      )}
+
+        {visibleTodos.length === 0 ? (
+          <div className="gm-todos-empty">
+            <span className="gm-todos-empty-num">0</span>
+            <p className="gm-todos-empty-text">
+              {todoFilter === 'done'
+                ? '暂无已完成事项'
+                : todoFilter === 'active'
+                  ? '暂无进行中事项'
+                  : '暂无待办'}
+            </p>
+            <span className="gm-todos-empty-hint">NO TODOS</span>
+          </div>
+        ) : (
+          <ul className="gm-todos-list">
+            <AnimatePresence initial={false}>
+              {visibleTodos.map((todo, i) => (
+                <motion.li
+                  key={todo.id}
+                  layout
+                  className={`gm-todos-item${todo.done ? ' done' : ''}`}
+                  initial={{ opacity: 0, y: 14 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, x: -28, transition: { duration: 0.18 } }}
+                  transition={{
+                    type: 'spring',
+                    stiffness: 500,
+                    damping: 40,
+                    mass: 1,
+                  }}
+                >
+                  <TaskItem
+                    todo={todo}
+                    index={i}
+                    goalTitle={goalTitleFor(todo.id)}
+                    onToggle={toggleTodo}
+                    onRemove={removeTodo}
+                    onEdit={editTodo}
+                  />
+                </motion.li>
+              ))}
+            </AnimatePresence>
+          </ul>
+        )}
+      </aside>
     </div>
   )
 }

@@ -612,9 +612,7 @@ function Schedule() {
       ? courseMap.get(cells[cellKey(todayIdx, currentRow.period)])
       : null
 
-  /* 已排/总格数：总格数计入启用的早/晚自习行；格子键的 period 可能是 'm'/'e' */
-  const studyRowCount = (settings.morningStudy ? 1 : 0) + (settings.eveningStudy ? 1 : 0)
-  const totalSlots = settings.days * (settings.periods + studyRowCount)
+  /* 已排格数：用于「清空课表」是否可用 */
   const filledSlots = Object.entries(cells).filter(([key, id]) => {
     if (!courseMap.has(id)) return false
     const [dStr, pStr] = key.split('-')
@@ -625,7 +623,14 @@ function Schedule() {
     const p = Number(pStr)
     return Number.isInteger(p) && p >= 0 && p < settings.periods
   }).length
-  const progress = totalSlots > 0 ? Math.round((filledSlots / totalSlots) * 100) : 0
+
+  // 今日已排课时（含早/晚自习行）
+  const todayCourses =
+    todayIdx < settings.days
+      ? gridRows.filter(
+          (r) => r.type !== 'lunch' && r.cellsInRow?.[todayIdx]?.course,
+        ).length
+      : 0
 
   /* --- 操作 --- */
 
@@ -846,14 +851,14 @@ function Schedule() {
           <span className="sc-stat-value">{courses.length} 门</span>
         </div>
         <div className="sc-stat">
-          <span className="sc-stat-label">已排课程</span>
-          <span className="sc-stat-value">
-            {filledSlots} / {totalSlots}
-          </span>
+          <span className="sc-stat-label">本周课时</span>
+          <span className="sc-stat-value">{filledSlots} 节</span>
         </div>
         <div className="sc-stat">
-          <span className="sc-stat-label">完成进度</span>
-          <span className="sc-stat-value">{progress}%</span>
+          <span className="sc-stat-label">今日课程</span>
+          <span className="sc-stat-value">
+            {todayIdx < settings.days ? `${todayCourses} 节` : '—'}
+          </span>
         </div>
       </div>
 

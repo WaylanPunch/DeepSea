@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { motion } from 'motion/react'
 import { login, register, resetPassword } from '../lib/auth.js'
-import InfoDocModal from '../components/InfoDocModal.jsx'
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -84,7 +83,6 @@ export default function Login() {
   const [password2, setPassword2] = useState('')
   const [email, setEmail] = useState('')
   const [agree, setAgree] = useState(false)
-  const [doc, setDoc] = useState(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
@@ -153,8 +151,8 @@ export default function Login() {
 
   const titles = { login: '登录', register: '注册', reset: '找回密码' }
   const subs = {
-    login: '登录后，任务清单、目标与番茄统计将同步到你的账户。',
-    register: '创建一个账户，把你的个人数据保存在本地数据库中。',
+    login: '登录后，目标、任务、番茄统计、闪卡与笔记将同步到你的账户。',
+    register: '创建一个账户，把你的工作区数据安全地同步到每一台设备。',
     reset: '输入账户名与注册时绑定的邮箱，即可设置新密码。',
   }
 
@@ -168,13 +166,13 @@ export default function Login() {
       />
       <span>
         {mode === 'register' ? '注册' : '登录'}即代表已阅读并同意我们的
-        <button type="button" className="auth-doc-link" onClick={() => setDoc('terms')}>
+        <a className="auth-doc-link" href="#/terms-of-use">
           用户协议
-        </button>
+        </a>
         与
-        <button type="button" className="auth-doc-link" onClick={() => setDoc('privacy')}>
+        <a className="auth-doc-link" href="#/privacy-policy">
           隐私政策
-        </button>
+        </a>
       </span>
     </label>
   )
@@ -319,8 +317,6 @@ export default function Login() {
 
         <p className="auth-note">未登录也可继续使用，但数据不会保存，登录后可持久化并多端同步。</p>
       </motion.div>
-
-      <InfoDocModal doc={doc} onClose={() => setDoc(null)} />
     </div>
   )
 }

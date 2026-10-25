@@ -192,6 +192,127 @@ CREATE TABLE IF NOT EXISTS flashcard_cards (
 
 CREATE INDEX IF NOT EXISTS idx_flashcard_cards_deck ON flashcard_cards(user_id, deck_id);
 CREATE INDEX IF NOT EXISTS idx_flashcard_cards_due ON flashcard_cards(user_id, due);
+
+-- 笔记速记：Markdown 笔记，tags 为字符串数组 JSON
+CREATE TABLE IF NOT EXISTS notes (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id         TEXT    NOT NULL,
+  title      TEXT    NOT NULL DEFAULT '',
+  content    TEXT    NOT NULL DEFAULT '',
+  tags       TEXT    NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(user_id, updated_at);
+
+-- 履历库：档案信息与当前选中的简历版本（每用户一条）
+CREATE TABLE IF NOT EXISTS resume_profiles (
+  user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE PRIMARY KEY,
+  name             TEXT    NOT NULL DEFAULT '',
+  role             TEXT    NOT NULL DEFAULT '',
+  phone            TEXT    NOT NULL DEFAULT '',
+  email            TEXT    NOT NULL DEFAULT '',
+  city             TEXT    NOT NULL DEFAULT '',
+  site             TEXT    NOT NULL DEFAULT '',
+  active_resume_id TEXT    NOT NULL DEFAULT '',
+  updated_at       INTEGER NOT NULL
+);
+
+-- 履历库：STAR 素材（情境 / 任务 / 行动 / 结果），tags 为字符串数组 JSON
+CREATE TABLE IF NOT EXISTS resume_materials (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id         TEXT    NOT NULL,
+  title      TEXT    NOT NULL DEFAULT '',
+  situation  TEXT    NOT NULL DEFAULT '',
+  task       TEXT    NOT NULL DEFAULT '',
+  action     TEXT    NOT NULL DEFAULT '',
+  result     TEXT    NOT NULL DEFAULT '',
+  tags       TEXT    NOT NULL DEFAULT '[]',
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+
+-- 履历库：简历版本（template：plain / bold / accent）
+CREATE TABLE IF NOT EXISTS resume_versions (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id         TEXT    NOT NULL,
+  name       TEXT    NOT NULL DEFAULT '',
+  template   TEXT    NOT NULL DEFAULT 'plain',
+  summary    TEXT    NOT NULL DEFAULT '',
+  education  TEXT    NOT NULL DEFAULT '',
+  skills     TEXT    NOT NULL DEFAULT '',
+  position   INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+
+-- 履历库：简历版本引用的素材（多对多）
+CREATE TABLE IF NOT EXISTS resume_version_materials (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  resume_id   TEXT    NOT NULL,
+  material_id TEXT    NOT NULL,
+  position    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, resume_id, material_id),
+  FOREIGN KEY (user_id, resume_id) REFERENCES resume_versions(user_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id, material_id) REFERENCES resume_materials(user_id, id) ON DELETE CASCADE
+);
+
+-- 履历库：投递记录（status：saved / applied / interview / offer）
+CREATE TABLE IF NOT EXISTS resume_applications (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id         TEXT    NOT NULL,
+  company    TEXT    NOT NULL DEFAULT '',
+  role       TEXT    NOT NULL DEFAULT '',
+  status     TEXT    NOT NULL DEFAULT 'saved',
+  date       TEXT    NOT NULL DEFAULT '',
+  note       TEXT    NOT NULL DEFAULT '',
+  position   INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_resume_materials_updated ON resume_materials(user_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_resume_applications_status ON resume_applications(user_id, status);
+
+-- 用户反馈：意见反馈表单收集，登录用户可回填账户信息，未登录也可提交
+CREATE TABLE IF NOT EXISTS feedbacks (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  name       TEXT    NOT NULL DEFAULT '',
+  email      TEXT    NOT NULL DEFAULT '',
+  age        INTEGER,
+  education  TEXT    NOT NULL DEFAULT '',
+  major      TEXT    NOT NULL DEFAULT '',
+  status     TEXT    NOT NULL DEFAULT '',
+  likes      TEXT    NOT NULL DEFAULT '',
+  dislikes   TEXT    NOT NULL DEFAULT '',
+  suggestion TEXT    NOT NULL DEFAULT '',
+  is_read    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedbacks_user ON feedbacks(user_id);
+CREATE INDEX IF NOT EXISTS idx_feedbacks_created ON feedbacks(created_at);
+
+-- 联系我们：用户通过联系表单提交的消息，仅落库留存（默认未读）
+CREATE TABLE IF NOT EXISTS contacts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  name       TEXT    NOT NULL DEFAULT '',
+  email      TEXT    NOT NULL DEFAULT '',
+  subject    TEXT    NOT NULL DEFAULT '',
+  category   TEXT    NOT NULL DEFAULT '',
+  content    TEXT    NOT NULL DEFAULT '',
+  is_read    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_contacts_user ON contacts(user_id);
+CREATE INDEX IF NOT EXISTS idx_contacts_created ON contacts(created_at);
 `)
 
 /* ---------- 轻量迁移：为已存在的库补充新列（node:sqlite 不支持 ADD COLUMN IF NOT EXISTS） ---------- */
@@ -214,6 +335,10 @@ ensureColumn('schedule_settings', 'morning_len', 'morning_len INTEGER NOT NULL D
 ensureColumn('schedule_settings', 'evening_study', 'evening_study INTEGER NOT NULL DEFAULT 1')
 ensureColumn('schedule_settings', 'evening_time', "evening_time TEXT NOT NULL DEFAULT '19:00'")
 ensureColumn('schedule_settings', 'evening_len', 'evening_len INTEGER NOT NULL DEFAULT 90')
+
+// 反馈与联系消息的已读标记（0 未读 / 1 已读），存量库补充该列
+ensureColumn('feedbacks', 'is_read', 'is_read INTEGER NOT NULL DEFAULT 0')
+ensureColumn('contacts', 'is_read', 'is_read INTEGER NOT NULL DEFAULT 0')
 
 /* ---------- 预编译语句 ---------- */
 
@@ -331,6 +456,60 @@ export const stmts = {
   insertCard: db.prepare(
     `INSERT INTO flashcard_cards (user_id, id, deck_id, type, content, ef, interval, reps, lapses, due, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ),
+
+  /* 结构化投影：笔记速记 */
+  deleteUserNotes: db.prepare(`DELETE FROM notes WHERE user_id = ?`),
+  insertNote: db.prepare(
+    `INSERT INTO notes (user_id, id, title, content, tags, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ),
+
+  /* 结构化投影：履历库（删除 versions 会级联删除 version_materials） */
+  deleteUserResumeProfiles: db.prepare(`DELETE FROM resume_profiles WHERE user_id = ?`),
+  deleteUserResumeMaterials: db.prepare(`DELETE FROM resume_materials WHERE user_id = ?`),
+  deleteUserResumeVersions: db.prepare(`DELETE FROM resume_versions WHERE user_id = ?`),
+  deleteUserResumeApplications: db.prepare(`DELETE FROM resume_applications WHERE user_id = ?`),
+  upsertResumeProfile: db.prepare(
+    `INSERT INTO resume_profiles (user_id, name, role, phone, email, city, site, active_resume_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       name = excluded.name,
+       role = excluded.role,
+       phone = excluded.phone,
+       email = excluded.email,
+       city = excluded.city,
+       site = excluded.site,
+       active_resume_id = excluded.active_resume_id,
+       updated_at = excluded.updated_at`,
+  ),
+  insertResumeMaterial: db.prepare(
+    `INSERT INTO resume_materials (user_id, id, title, situation, task, action, result, tags, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ),
+  insertResumeVersion: db.prepare(
+    `INSERT INTO resume_versions (user_id, id, name, template, summary, education, skills, position, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ),
+  insertResumeVersionMaterial: db.prepare(
+    `INSERT INTO resume_version_materials (user_id, resume_id, material_id, position)
+     VALUES (?, ?, ?, ?)`,
+  ),
+  insertResumeApplication: db.prepare(
+    `INSERT INTO resume_applications (user_id, id, company, role, status, date, note, position, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ),
+
+  /* 用户反馈（append-only，仅插入） */
+  insertFeedback: db.prepare(
+    `INSERT INTO feedbacks (user_id, name, email, age, education, major, status, likes, dislikes, suggestion, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ),
+
+  /* 联系表单（append-only，仅插入） */
+  insertContact: db.prepare(
+    `INSERT INTO contacts (user_id, name, email, subject, category, content, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ),
 }
 

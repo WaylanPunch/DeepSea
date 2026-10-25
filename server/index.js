@@ -21,7 +21,6 @@ import {
   resolveSession,
   verifyPassword,
 } from './auth.js'
-
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DIST_DIR = join(__dirname, '..', 'dist')
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3001
@@ -35,6 +34,8 @@ const DATA_KEYS = new Set([
   'deepsea.calendar.v1',
   'deepsea.activity.v1',
   'deepsea.cards.v1',
+  'deepsea.notes.v1',
+  'deepsea.resume.v1',
 ])
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/
@@ -187,6 +188,80 @@ async function handleResetPassword(req, res) {
   return sendJson(res, 200, { ok: true })
 }
 
+/**
+ * 意见反馈：登录用户自动回填账户信息，未登录也可提交。
+ * 校验：姓名必填、邮箱必填且格式合法；其余字段可选。
+ */
+async function handleFeedback(req, res) {
+  const auth = authenticate(req) // 允许未登录
+  const body = await readJsonBody(req)
+
+  const name = String(body.name ?? '').trim()
+  const email = String(body.email ?? '').trim()
+  if (!name) return sendJson(res, 400, { error: '请填写您的称呼' })
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return sendJson(res, 400, { error: '请填写正确的邮箱地址' })
+  }
+
+  const ageRaw = body.age === undefined || body.age === '' ? null : Number(body.age)
+  if (ageRaw !== null && (!Number.isFinite(ageRaw) || ageRaw < 0 || ageRaw > 120)) {
+    return sendJson(res, 400, { error: '年龄格式不正确' })
+  }
+
+  stmts.insertFeedback.run(
+    auth?.userId ?? null,
+    name,
+    email,
+    ageRaw,
+    String(body.education ?? ''),
+    String(body.major ?? ''),
+    String(body.status ?? ''),
+    String(body.likes ?? ''),
+    String(body.dislikes ?? ''),
+    String(body.suggestion ?? ''),
+    Date.now(),
+  )
+  return sendJson(res, 200, { ok: true })
+}
+
+/* ---------- 联系我们：仅落库（默认未读），暂不发送邮件 ---------- */
+
+const CONTACT_CATEGORIES = new Set(['互动交流', '问题求助', '产品建议'])
+
+async function handleContact(req, res) {
+  const auth = authenticate(req) // 允许未登录提交
+  const body = await readJsonBody(req)
+
+  const name = String(body.name ?? '').trim()
+  const email = String(body.email ?? '').trim()
+  const subject = String(body.subject ?? '').trim()
+  const category = String(body.category ?? '').trim()
+  const content = String(body.content ?? '').trim()
+
+  if (!name) return sendJson(res, 400, { error: '请填写您的称呼' })
+  if (!email || !EMAIL_RE.test(email)) {
+    return sendJson(res, 400, { error: '请填写正确的邮箱地址' })
+  }
+  if (!subject) return sendJson(res, 400, { error: '请填写主题' })
+  if (category && !CONTACT_CATEGORIES.has(category)) {
+    return sendJson(res, 400, { error: '邮件类别不合法' })
+  }
+  if (!content) return sendJson(res, 400, { error: '请填写邮件内容' })
+
+  // 仅落库留存（is_read 默认 0 未读），暂不发送邮件
+  stmts.insertContact.run(
+    auth?.userId ?? null,
+    name,
+    email,
+    subject,
+    category,
+    content,
+    Date.now(),
+  )
+
+  return sendJson(res, 200, { ok: true })
+}
+
 function handleMe(req, res) {
   const auth = authenticate(req)
   if (!auth) return sendJson(res, 401, { error: '未登录' })
@@ -322,7 +397,7 @@ async function handlePutData(req, res) {
 
 /**
  * DELETE /api/data — 清除当前用户的全部个人数据（隐私选项）。
- * 仅删除业务数据（任务/目标/番茄/课程表/行程/活动记录），
+ * 仅删除业务数据（任务/目标/番茄/课程表/行程/闪卡/笔记/履历/活动记录），
  * 保留 users 中的个人资料与登录会话。
  */
 function handleClearData(req, res) {
@@ -341,6 +416,12 @@ function handleClearData(req, res) {
     stmts.deleteUserScheduleSettings.run(auth.userId)
     stmts.deleteUserCalendarEvents.run(auth.userId)
     stmts.deleteUserDecks.run(auth.userId)
+    stmts.deleteUserNotes.run(auth.userId)
+    // 履历库：先删版本（级联删版本-素材关联），再删素材、投递与档案
+    stmts.deleteUserResumeVersions.run(auth.userId)
+    stmts.deleteUserResumeMaterials.run(auth.userId)
+    stmts.deleteUserResumeApplications.run(auth.userId)
+    stmts.deleteUserResumeProfiles.run(auth.userId)
     db.exec('COMMIT')
   } catch (err) {
     db.exec('ROLLBACK')
@@ -590,6 +671,125 @@ function projectToStructured(userId, key, value) {
         throw err
       }
     }
+
+    if (key === 'deepsea.notes.v1' && parsed && typeof parsed === 'object') {
+      db.exec('BEGIN')
+      try {
+        const notes = Array.isArray(parsed.notes) ? parsed.notes : []
+        stmts.deleteUserNotes.run(userId)
+        notes.forEach((n) => {
+          if (!n?.id) return
+          stmts.insertNote.run(
+            userId,
+            String(n.id),
+            String(n.title || ''),
+            String(n.content || ''),
+            JSON.stringify(Array.isArray(n.tags) ? n.tags.map(String).slice(0, 10) : []),
+            Number(n.createdAt) || 0,
+            Number(n.updatedAt) || 0,
+          )
+        })
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+    }
+
+    if (key === 'deepsea.resume.v1' && parsed && typeof parsed === 'object') {
+      db.exec('BEGIN')
+      try {
+        const profile = parsed.profile && typeof parsed.profile === 'object' ? parsed.profile : {}
+        const materials = Array.isArray(parsed.materials) ? parsed.materials : []
+        const resumes = Array.isArray(parsed.resumes) ? parsed.resumes : []
+        const applications = Array.isArray(parsed.applications) ? parsed.applications : []
+        // 先删版本（级联清理版本-素材关联），再删素材与应用记录
+        stmts.deleteUserResumeVersions.run(userId)
+        stmts.deleteUserResumeMaterials.run(userId)
+        stmts.deleteUserResumeApplications.run(userId)
+
+        stmts.upsertResumeProfile.run(
+          userId,
+          String(profile.name || ''),
+          String(profile.role || ''),
+          String(profile.phone || ''),
+          String(profile.email || ''),
+          String(profile.city || ''),
+          String(profile.site || ''),
+          String(parsed.activeId || ''),
+          now,
+        )
+
+        const validMaterialIds = new Set()
+        materials.forEach((m, index) => {
+          if (!m?.id) return
+          const mid = String(m.id)
+          validMaterialIds.add(mid)
+          stmts.insertResumeMaterial.run(
+            userId,
+            mid,
+            String(m.title || ''),
+            String(m.situation || ''),
+            String(m.task || ''),
+            String(m.action || ''),
+            String(m.result || ''),
+            JSON.stringify(Array.isArray(m.tags) ? m.tags.map(String).slice(0, 10) : []),
+            index,
+            Number(m.createdAt) || 0,
+            now,
+          )
+        })
+
+        resumes.forEach((r, index) => {
+          if (!r?.id) return
+          const rid = String(r.id)
+          // 模板白名单：兼容旧版 plain/bold/accent，未知值回退 slate
+          const legacyTemplate = { plain: 'masthead', bold: 'topline', accent: 'index' }
+          const allowedTemplates = [
+            'slate', 'masthead', 'topline', 'mirror', 'index',
+            'deep', 'diagonal', 'framed', 'bandcard', 'datecol',
+          ]
+          const template = legacyTemplate[r.template] ?? (allowedTemplates.includes(r.template) ? r.template : 'slate')
+          stmts.insertResumeVersion.run(
+            userId,
+            rid,
+            String(r.name || ''),
+            template,
+            String(r.summary || ''),
+            String(r.education || ''),
+            String(r.skills || ''),
+            index,
+            now,
+          )
+          const ids = Array.isArray(r.materialIds) ? r.materialIds : []
+          // 版本引用的素材必须存在，否则违反外键约束
+          ids.forEach((midRaw, i) => {
+            const mid = String(midRaw)
+            if (!validMaterialIds.has(mid)) return
+            stmts.insertResumeVersionMaterial.run(userId, rid, mid, i)
+          })
+        })
+
+        applications.forEach((a, index) => {
+          if (!a?.id) return
+          stmts.insertResumeApplication.run(
+            userId,
+            String(a.id),
+            String(a.company || ''),
+            String(a.role || ''),
+            ['saved', 'applied', 'interview', 'offer'].includes(a.status) ? a.status : 'saved',
+            String(a.date || ''),
+            String(a.note || ''),
+            index,
+            now,
+          )
+        })
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+    }
   } catch (err) {
     // 投影失败不影响主同步：JSON 仍保存在 app_data，仅记录日志
     console.error(`结构化投影失败 user=${userId} key=${key}:`, err.message)
@@ -663,6 +863,8 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/register' && method === 'POST') return await handleRegister(req, res)
     if (pathname === '/api/login' && method === 'POST') return await handleLogin(req, res)
     if (pathname === '/api/reset-password' && method === 'POST') return await handleResetPassword(req, res)
+    if (pathname === '/api/feedback' && method === 'POST') return await handleFeedback(req, res)
+    if (pathname === '/api/contact' && method === 'POST') return await handleContact(req, res)
     if (pathname === '/api/logout' && method === 'POST') return handleLogout(req, res)
     if (pathname === '/api/me' && method === 'GET') return handleMe(req, res)
     if (pathname === '/api/me' && method === 'PATCH') return await handlePatchMe(req, res)

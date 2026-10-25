@@ -1,16 +1,28 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Navbar from './components/Navbar.jsx'
 import Footer from './components/Footer.jsx'
 import Home from './pages/Home.jsx'
-import Todos from './pages/Todos.jsx'
 import Goals from './pages/Goals.jsx'
 import Pomodoro from './pages/Pomodoro.jsx'
 import Schedule from './pages/Schedule.jsx'
 import Calendar from './pages/Calendar.jsx'
-import Flashcards from './pages/Flashcards.jsx'
 import Profile from './pages/Profile.jsx'
 import Login from './pages/Login.jsx'
+import Flashcards from './pages/Flashcards.jsx'
+import Notes from './pages/Notes.jsx'
+import Resume from './pages/Resume.jsx'
+import DocPage from './pages/DocPage.jsx'
+import UpdateLog from './pages/UpdateLog.jsx'
+import FeedbackPage from './pages/FeedbackPage.jsx'
+import ContactPage from './pages/ContactPage.jsx'
 import { boot } from './lib/auth.js'
+
+/* 站点信息页路由：不进入菜单栏，由页脚 / 登录页链接进入 */
+const DOC_ROUTES = {
+  '#/help-center': 'help',
+  '#/terms-of-use': 'terms',
+  '#/privacy-policy': 'privacy',
+}
 
 const THEME_KEY = 'task-index.theme'
 const NAV_KEY = 'task-index.nav'
@@ -35,21 +47,29 @@ function getInitialNavHidden() {
   }
 }
 
-/* 轻量哈希路由：#/ 首页 · #/todos 清单 */
-function useHashRoute() {
+/* 轻量哈希路由：#/ 首页 · #/goals 目标与任务 */
+function useHashRoute(onRouteChange) {
   const [route, setRoute] = useState(() => window.location.hash || '#/')
   useEffect(() => {
-    const onHashChange = () => setRoute(window.location.hash || '#/')
+    const onHashChange = () => {
+      const next = window.location.hash || '#/'
+      setRoute(next)
+      onRouteChange?.(next)
+    }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
-  }, [])
+  }, [onRouteChange])
   return route
 }
 
 function App() {
-  const route = useHashRoute()
   const [theme, setTheme] = useState(getInitialTheme)
   const [navHidden, setNavHidden] = useState(getInitialNavHidden)
+  // 平板 / 手机模式下的左侧抽屉菜单开关
+  const [navMobileOpen, setNavMobileOpen] = useState(false)
+  // 路由切换时自动收起移动端抽屉
+  const handleRouteChange = useCallback(() => setNavMobileOpen(false), [])
+  const route = useHashRoute(handleRouteChange)
   // 启动时校验已保存的 token 并拉取个人数据，完成后再渲染页面
   const [ready, setReady] = useState(false)
 
@@ -81,6 +101,21 @@ function App() {
     document.body.classList.toggle('nav-hidden', navHidden)
   }, [navHidden])
 
+  // 抽屉打开时锁定页面滚动（html + body 双锁，避免视口滚动传播）
+  useEffect(() => {
+    const open = navMobileOpen
+    document.documentElement.classList.toggle('nav-drawer-open', open)
+    document.body.classList.toggle('nav-drawer-open', open)
+  }, [navMobileOpen])
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') setNavMobileOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [route])
@@ -88,14 +123,21 @@ function App() {
   // 各页面浏览器标题（番茄时钟页挂载后会自行覆盖为带倒计时的动态标题）
   useEffect(() => {
     const titles = {
-      '#/todos': '深海工作区 — 任务清单',
       '#/goals': '深海工作区 — 目标管理',
       '#/pomodoro': '深海工作区 — 番茄时钟',
       '#/schedule': '深海工作区 — 课程表',
       '#/calendar': '深海工作区 — 行程表',
       '#/flashcards': '深海工作区 — 闪卡',
+      '#/notes': '深海工作区 — 笔记速记',
+      '#/resume': '深海工作区 — 履历库',
       '#/profile': '深海工作区 — 个人中心',
       '#/login': '深海工作区 — 登录',
+      '#/help-center': '深海工作区 — 帮助中心',
+      '#/terms-of-use': '深海工作区 — 使用条款',
+      '#/privacy-policy': '深海工作区 — 隐私政策',
+      '#/contact-us': '深海工作区 — 联系我们',
+      '#/feedback': '深海工作区 — 意见反馈',
+      '#/update-log': '深海工作区 — 更新日志',
     }
     document.title = titles[route] ?? '深海工作区 — 首页'
   }, [route])
@@ -107,14 +149,19 @@ function App() {
     }
   }, [route])
 
-  const isTodos = route === '#/todos'
   const isGoals = route === '#/goals'
   const isPomodoro = route === '#/pomodoro'
   const isSchedule = route === '#/schedule'
   const isCalendar = route === '#/calendar'
   const isFlashcards = route === '#/flashcards'
+  const isNotes = route === '#/notes'
+  const isResume = route === '#/resume'
   const isProfile = route === '#/profile'
   const isLogin = route === '#/login'
+  const docKey = DOC_ROUTES[route]
+  const isFeedback = route === '#/feedback'
+  const isContact = route === '#/contact-us'
+  const isUpdateLog = route === '#/update-log'
 
   // token 校验 + 数据拉取期间显示极简加载态，避免页面以旧数据闪烁
   if (!ready) {
@@ -129,10 +176,10 @@ function App() {
         onToggleHidden={() => setNavHidden((v) => !v)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        mobileOpen={navMobileOpen}
+        onToggleMobile={() => setNavMobileOpen((v) => !v)}
       />
-      {isTodos ? (
-        <Todos />
-      ) : isGoals ? (
+      {isGoals ? (
         <Goals />
       ) : isPomodoro ? (
         <Pomodoro />
@@ -142,10 +189,22 @@ function App() {
         <Calendar />
       ) : isFlashcards ? (
         <Flashcards />
+      ) : isNotes ? (
+        <Notes />
+      ) : isResume ? (
+        <Resume />
       ) : isProfile ? (
         <Profile />
       ) : isLogin ? (
         <Login />
+      ) : docKey ? (
+        <DocPage docKey={docKey} />
+      ) : isFeedback ? (
+        <FeedbackPage />
+      ) : isContact ? (
+        <ContactPage />
+      ) : isUpdateLog ? (
+        <UpdateLog />
       ) : (
         <Home />
       )}
