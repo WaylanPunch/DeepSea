@@ -279,6 +279,7 @@ function EventModal({ event, onSave, onDelete, onClose }) {
 
 function Calendar() {
   const [data, setData] = useState(defaultData)
+  const [loaded, setLoaded] = useState(false)
   const [modal, setModal] = useState(null) // null | { date } | { event }
   const [cursor, setCursor] = useState(() => {
     const now = new Date()
@@ -302,15 +303,21 @@ function Calendar() {
   // 挂载时从服务端拉取行程（未登录则用默认空数据）
   useEffect(() => {
     let cancelled = false
-    loadJSON(CALENDAR_KEY, null).then((raw) => {
-      if (!cancelled) setData(raw ? normalize(raw) : defaultData())
-    })
+    loadJSON(CALENDAR_KEY, null)
+      .then((raw) => {
+        if (cancelled) return
+        setData(raw ? normalize(raw) : defaultData())
+        setLoaded(true)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
   }, [])
 
   const commit = (next) => {
+    // 拉取完成前不提交：此时 data 还是默认空数据，写入会覆盖服务端已有行程
+    if (!loaded) return
     setData(next)
     saveJSON(CALENDAR_KEY, next)
   }

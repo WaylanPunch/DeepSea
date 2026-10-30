@@ -4,6 +4,8 @@ import Composer from '../components/Composer.jsx'
 import TaskItem from '../components/TaskItem.jsx'
 import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
+import { createMessage } from '../lib/message.js'
+import { useToast } from '../components/Toast.jsx'
 
 const GOALS_KEY = 'deepsea.goals.v1'
 const TODOS_KEY = 'task-index.todos.v1'
@@ -216,6 +218,7 @@ function KrRow({ kr, index, todoMap, todos, onPatch, onRemove }) {
 
 /* ---------- 单个目标卡片 ---------- */
 function GoalCard({ goal, index, todoMap, todos, onPatch, onRemove, onAddKr, onPatchKr, onRemoveKr }) {
+  const toast = useToast()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(goal.title)
   const [krText, setKrText] = useState('')
@@ -232,9 +235,13 @@ function GoalCard({ goal, index, todoMap, todos, onPatch, onRemove, onAddKr, onP
   const submitKr = (e) => {
     e.preventDefault()
     const text = krText.trim()
-    if (!text) return
+    if (!text) {
+      toast.error('请先填写关键结果')
+      return
+    }
     onAddKr(text)
     setKrText('')
+    toast.success('关键结果已添加')
   }
 
   return (
@@ -342,49 +349,58 @@ function GoalCard({ goal, index, todoMap, todos, onPatch, onRemove, onAddKr, onP
 
 /* ---------- 页面 ---------- */
 function Goals() {
+  const toast = useToast()
   const [goals, setGoals] = useState([])
   const [todos, setTodos] = useState([])
+  const goalsRef = useRef(goals)
+  goalsRef.current = goals
   const [period, setPeriod] = useState('month')
   const [goalText, setGoalText] = useState('')
   const goalInputRef = useRef(null)
+  const [loaded, setLoaded] = useState(false)
 
   // 挂载时从服务端拉取目标与任务（未登录则为空）
   useEffect(() => {
     let cancelled = false
-    Promise.all([loadJSON(GOALS_KEY, []), loadJSON(TODOS_KEY, [])]).then(
-      ([g, t]) => {
+    Promise.all([loadJSON(GOALS_KEY, []), loadJSON(TODOS_KEY, [])])
+      .then(([g, t]) => {
         if (cancelled) return
         setGoals(Array.isArray(g) ? g : [])
         setTodos(Array.isArray(t) ? t : [])
-      },
-    )
+        setLoaded(true)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
   }, [])
 
+  // 首次拉取完成前不写库，避免初始空数组把服务端已有数据覆盖掉
   useEffect(() => {
-    saveJSON(GOALS_KEY, goals)
-  }, [goals])
+    if (loaded) saveJSON(GOALS_KEY, goals)
+  }, [goals, loaded])
 
   // 标记本次 todos 更新来自事件同步，避免广播-同步形成无限循环
   const syncingRef = useRef(false)
 
   // 任务数据变更时保存并广播（同步触发的更新除外）
   useEffect(() => {
+    if (!loaded) return
     if (syncingRef.current) {
       syncingRef.current = false
       return
     }
     saveJSON(TODOS_KEY, todos)
     window.dispatchEvent(new Event(TODOS_EVENT))
-  }, [todos])
+  }, [todos, loaded])
 
   // 其他页面改动任务时同步刷新
   useEffect(() => {
     const sync = () => {
       syncingRef.current = true
-      loadJSON(TODOS_KEY, []).then((t) => setTodos(Array.isArray(t) ? t : []))
+      loadJSON(TODOS_KEY, [])
+        .then((t) => setTodos(Array.isArray(t) ? t : []))
+        .catch(() => {})
     }
     window.addEventListener(TODOS_EVENT, sync)
     return () => window.removeEventListener(TODOS_EVENT, sync)
@@ -427,13 +443,17 @@ function Goals() {
   const addGoal = (e) => {
     e.preventDefault()
     const title = goalText.trim()
-    if (!title) return
+    if (!title) {
+      toast.error('请先填写目标标题')
+      return
+    }
     setGoals((prev) => [
       ...prev,
       { id: uid(), period, title, created: Date.now(), krs: [] },
     ])
     setGoalText('')
     logActivity('goal_add', title)
+    toast.success('目标已添加')
   }
 
   const patchGoal = (id, patch) =>
@@ -458,16 +478,32 @@ function Goals() {
     )
 
   const patchKr = (goalId, krId, patch) =>
-    setGoals((prev) =>
-      prev.map((g) =>
+    setGoals((prev) => {
+      const next = prev.map((g) =>
         g.id === goalId
           ? {
               ...g,
               krs: g.krs.map((kr) => (kr.id === krId ? { ...kr, ...patch } : kr)),
             }
           : g,
-      ),
-    )
+      )
+      // 检测目标达成（手动 KR 调到 100% 等场景）
+      const todoMap = new Map(todos.map((t) => [t.id, t]))
+      for (let i = 0; i < next.length; i++) {
+        const g = next[i]
+        if (g.id !== goalId || !g.krs?.length) continue
+        const wasDone = prev[i].krs.every((kr) => krProgress(kr, todoMap) === 100)
+        const isDone = g.krs.every((kr) => krProgress(kr, todoMap) === 100)
+        if (!wasDone && isDone) {
+          createMessage({
+            title: `🎉 恭喜！目标「${g.title}」已达成 100%`,
+            content: '太棒了！你完成了这个目标的全部关键结果，继续保持！',
+            type: 'task',
+          })
+        }
+      }
+      return next
+    })
 
   const removeKr = (goalId, krId) =>
     setGoals((prev) =>
@@ -503,9 +539,26 @@ function Goals() {
   const toggleTodo = (id) => {
     const target = todos.find((t) => t.id === id)
     if (target && !target.done) logActivity('task_done', target.text)
-    setTodos((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)),
-    )
+    setTodos((prev) => {
+      const next = prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t))
+      // 检测目标从「未达成」变为「达成」
+      const todoMap = new Map(next.map((t) => [t.id, t]))
+      const currentGoals = goalsRef.current
+      for (const goal of currentGoals) {
+        if (!goal.krs?.length) continue
+        const wasDone =
+          goal.krs.every((kr) => krProgress(kr, new Map(prev.map((t) => [t.id, t]))) === 100)
+        const isDone = goal.krs.every((kr) => krProgress(kr, todoMap) === 100)
+        if (!wasDone && isDone) {
+          createMessage({
+            title: `🎉 恭喜！目标「${goal.title}」已达成 100%`,
+            content: '太棒了！你完成了这个目标的全部关键结果，继续保持！',
+            type: 'task',
+          })
+        }
+      }
+      return next
+    })
   }
 
   const removeTodo = (id) => setTodos((prev) => prev.filter((t) => t.id !== id))

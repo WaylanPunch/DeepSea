@@ -1,8 +1,0 @@
-Account:
-test
-Password:
-123456
-Account:
-admin
-Password:
-123456

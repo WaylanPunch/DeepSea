@@ -1,13 +1,19 @@
 import { useState } from 'react'
+import { useToast } from './Toast.jsx'
 
 function Composer({ onAdd }) {
+  const toast = useToast()
   const [text, setText] = useState('')
 
   const submit = (e) => {
     e.preventDefault()
-    if (!text.trim()) return
+    if (!text.trim()) {
+      toast.error('请先输入事项内容')
+      return
+    }
     onAdd(text)
     setText('')
+    toast.success('事项已添加')
   }
 
   return (

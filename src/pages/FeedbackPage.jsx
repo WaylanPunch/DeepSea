@@ -1,6 +1,7 @@
 import { useSyncExternalStore, useState } from 'react'
 import { authStore } from '../lib/auth.js'
 import { INFO_DOCS } from '../lib/infoDocs.js'
+import { useToast } from '../components/Toast.jsx'
 
 const EDUCATION_OPTIONS = ['高中', '大专', '本科', '硕士', '博士', '其他']
 const STATUS_OPTIONS = ['学生', '工作', '无业', '其他']
@@ -22,6 +23,7 @@ function emptyForm(user) {
 }
 
 export default function FeedbackPage() {
+  const toast = useToast()
   const user = useSyncExternalStore(authStore.subscribe, authStore.getUser)
   const [form, setForm] = useState(() => emptyForm(user))
   const [error, setError] = useState('')
@@ -44,7 +46,11 @@ export default function FeedbackPage() {
   async function handleSubmit(e) {
     e.preventDefault()
     const msg = validate()
-    if (msg) return setError(msg)
+    if (msg) {
+      setError(msg)
+      toast.error(msg)
+      return
+    }
     setError('')
     setPending(true)
     try {
@@ -62,8 +68,11 @@ export default function FeedbackPage() {
       }
       setDone(true)
       setForm(emptyForm(user))
+      toast.success('反馈已提交，感谢你的建议')
     } catch (err) {
-      setError(err.message || '提交失败，请稍后再试')
+      const text = err.message || '提交失败，请稍后再试'
+      setError(text)
+      toast.error(text)
     } finally {
       setPending(false)
     }
@@ -76,6 +85,7 @@ export default function FeedbackPage() {
     return (
       <main className="doc-page">
         <header className="gm-head">
+          <p className="gm-caption">意见反馈 / FEEDBACK</p>
           <h1 className="gm-title">
             感谢反馈<span className="accent">。</span>
           </h1>
@@ -95,6 +105,7 @@ export default function FeedbackPage() {
   return (
     <main className="doc-page">
       <header className="gm-head">
+        <p className="gm-caption">意见反馈 / FEEDBACK</p>
         <h1 className="gm-title">
           意见反馈<span className="accent">。</span>
         </h1>

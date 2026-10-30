@@ -378,11 +378,18 @@ const RANGES = [
   { key: '30', label: '近 30 天', days: 30 },
 ]
 
+const PAGE_SIZE = 10
+
 function ActivityLog({ all }) {
   const [range, setRange] = useState(7)
+  const [page, setPage] = useState(1)
 
   const rows = useMemo(() => withinDays(all, range), [all, range])
   const byType7 = useMemo(() => countByType(withinDays(all, 7)), [all])
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pageRows = rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
   const [nowTs] = useState(() => Date.now())
   const rangeStart = nowTs - (range - 1) * 86400000
@@ -394,6 +401,11 @@ function ActivityLog({ all }) {
     { num: byType7.pomodoro ?? 0, label: '完成专注' },
     { num: byType7.goal_add ?? 0, label: '新建目标' },
   ]
+
+  const onRangeChange = (days) => {
+    setRange(days)
+    setPage(1)
+  }
 
   return (
     <>
@@ -424,7 +436,7 @@ function ActivityLog({ all }) {
               role="tab"
               aria-selected={range === r.days}
               className={`pf-tab${range === r.days ? ' on' : ''}`}
-              onClick={() => setRange(r.days)}
+              onClick={() => onRangeChange(r.days)}
             >
               {r.label}
             </button>
@@ -450,7 +462,7 @@ function ActivityLog({ all }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((item, i) => (
+              {pageRows.map((item, i) => (
                 <tr key={`${item.t}-${i}`}>
                   <td className="col-time">{fmtDateTime(item.t)}</td>
                   <td className="col-type">
@@ -463,6 +475,29 @@ function ActivityLog({ all }) {
               ))}
             </tbody>
           </table>
+          {totalPages > 1 && (
+            <div className="pf-pager">
+              <button
+                type="button"
+                className="pf-page-btn"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                上一页
+              </button>
+              <span className="pf-page-info">
+                {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                className="pf-page-btn"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                下一页
+              </button>
+            </div>
+          )}
         </div>
       )}
     </>
@@ -936,13 +971,15 @@ export default function Profile() {
       loadJSON(POMO_KEY, null),
       loadJSON(GOALS_KEY, []),
       loadJSON(TODOS_KEY, []),
-    ]).then(([, p, g, t]) => {
-      if (cancelled) return
-      setAll(loadActivity())
-      setPomo(p)
-      setGoals(Array.isArray(g) ? g : [])
-      setTodos(Array.isArray(t) ? t : [])
-    })
+    ])
+      .then(([, p, g, t]) => {
+        if (cancelled) return
+        setAll(loadActivity())
+        setPomo(p)
+        setGoals(Array.isArray(g) ? g : [])
+        setTodos(Array.isArray(t) ? t : [])
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }

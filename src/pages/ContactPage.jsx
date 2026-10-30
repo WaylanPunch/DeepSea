@@ -1,6 +1,7 @@
 import { useSyncExternalStore, useState } from 'react'
 import { authStore } from '../lib/auth.js'
 import { INFO_DOCS } from '../lib/infoDocs.js'
+import { useToast } from '../components/Toast.jsx'
 
 const CATEGORY_OPTIONS = ['互动交流', '问题求助', '产品建议']
 
@@ -17,6 +18,7 @@ function emptyForm(user) {
 }
 
 export default function ContactPage() {
+  const toast = useToast()
   const user = useSyncExternalStore(authStore.subscribe, authStore.getUser)
   const [form, setForm] = useState(() => emptyForm(user))
   const [error, setError] = useState('')
@@ -37,7 +39,11 @@ export default function ContactPage() {
   async function handleSubmit(e) {
     e.preventDefault()
     const msg = validate()
-    if (msg) return setError(msg)
+    if (msg) {
+      setError(msg)
+      toast.error(msg)
+      return
+    }
     setError('')
     setPending(true)
     try {
@@ -55,8 +61,11 @@ export default function ContactPage() {
       }
       setDone(true)
       setForm(emptyForm(user))
+      toast.success('邮件已发送，我们会尽快回复你')
     } catch (err) {
-      setError(err.message || '提交失败，请稍后再试')
+      const text = err.message || '提交失败，请稍后再试'
+      setError(text)
+      toast.error(text)
     } finally {
       setPending(false)
     }
@@ -66,6 +75,7 @@ export default function ContactPage() {
     return (
       <main className="doc-page">
         <header className="gm-head">
+          <p className="gm-caption">联系我们 / CONTACT US</p>
           <h1 className="gm-title">
             已收到你的来信<span className="accent">。</span>
           </h1>
@@ -85,6 +95,7 @@ export default function ContactPage() {
   return (
     <main className="doc-page">
       <header className="gm-head">
+        <p className="gm-caption">联系我们 / CONTACT US</p>
         <h1 className="gm-title">
           联系我们<span className="accent">。</span>
         </h1>

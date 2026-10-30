@@ -63,6 +63,7 @@ export function publicUser(user) {
     email: user.email ?? '',
     displayName: user.display_name ?? '',
     avatar: user.avatar ?? '',
+    role: user.role ?? 'user',
     createdAt: user.created_at,
   }
 }

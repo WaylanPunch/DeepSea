@@ -189,11 +189,12 @@ async function handleResetPassword(req, res) {
 }
 
 /**
- * 意见反馈：登录用户自动回填账户信息，未登录也可提交。
+ * 意见反馈：需要登录才能提交。登录用户自动回填账户信息。
  * 校验：姓名必填、邮箱必填且格式合法；其余字段可选。
  */
 async function handleFeedback(req, res) {
-  const auth = authenticate(req) // 允许未登录
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '请先登录后再提交意见反馈' })
   const body = await readJsonBody(req)
 
   const name = String(body.name ?? '').trim()
@@ -208,8 +209,9 @@ async function handleFeedback(req, res) {
     return sendJson(res, 400, { error: '年龄格式不正确' })
   }
 
-  stmts.insertFeedback.run(
-    auth?.userId ?? null,
+  const now = Date.now()
+  const info = stmts.insertFeedback.run(
+    auth.userId,
     name,
     email,
     ageRaw,
@@ -219,9 +221,10 @@ async function handleFeedback(req, res) {
     String(body.likes ?? ''),
     String(body.dislikes ?? ''),
     String(body.suggestion ?? ''),
-    Date.now(),
+    now,
+    now,
   )
-  return sendJson(res, 200, { ok: true })
+  return sendJson(res, 200, { ok: true, id: Number(info.lastInsertRowid) })
 }
 
 /* ---------- 联系我们：仅落库（默认未读），暂不发送邮件 ---------- */
@@ -229,7 +232,8 @@ async function handleFeedback(req, res) {
 const CONTACT_CATEGORIES = new Set(['互动交流', '问题求助', '产品建议'])
 
 async function handleContact(req, res) {
-  const auth = authenticate(req) // 允许未登录提交
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '请先登录后再发送联系消息' })
   const body = await readJsonBody(req)
 
   const name = String(body.name ?? '').trim()
@@ -248,30 +252,513 @@ async function handleContact(req, res) {
   }
   if (!content) return sendJson(res, 400, { error: '请填写邮件内容' })
 
-  // 仅落库留存（is_read 默认 0 未读），暂不发送邮件
-  stmts.insertContact.run(
-    auth?.userId ?? null,
+  // 仅落库留存（is_read 默认 0 未读），作为工单主消息
+  const now = Date.now()
+  const info = stmts.insertContact.run(
+    auth.userId,
     name,
     email,
     subject,
     category,
     content,
-    Date.now(),
+    now,
+    now,
   )
+  return sendJson(res, 200, { ok: true, id: Number(info.lastInsertRowid) })
+}
 
+/* ---------- 管理员鉴权 ---------- */
+
+function requireAdmin(req) {
+  const auth = authenticate(req)
+  if (!auth) return { auth: null, err: { status: 401, error: '未登录' } }
+  const user = stmts.getUserById.get(auth.userId)
+  if (!user || user.role !== 'admin') {
+    return { auth: null, err: { status: 403, error: '需要管理员权限' } }
+  }
+  return { auth, err: null }
+}
+
+/* ---------- 系统消息 ---------- */
+
+const MESSAGE_TYPES = new Set(['system', 'task', 'achievement', 'official'])
+
+/** POST /api/messages — 由前端在事件触发时写入一条系统消息 */
+async function handleCreateMessage(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const body = await readJsonBody(req)
+  const title = String(body.title ?? '').trim()
+  if (!title) return sendJson(res, 400, { error: '消息标题不能为空' })
+  const type = MESSAGE_TYPES.has(body.type) ? body.type : 'system'
+  const content = String(body.content ?? '').slice(0, 2000)
+  const info = stmts.insertMessage.run(auth.userId, title, content, type, Date.now())
+  return sendJson(res, 201, { id: Number(info.lastInsertRowid) })
+}
+
+/** GET /api/messages?limit=&offset= — 当前用户的消息列表 + 未读数 */
+function handleGetMessages(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const user = stmts.getUserById.get(auth.userId)
+  if (!user) return sendJson(res, 401, { error: '用户不存在' })
+  const url = new URL(req.url, 'http://localhost')
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50))
+  const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+  const rows = stmts.getMessagesByUser.all(auth.userId, limit, offset)
+  const total = stmts.countMessagesByUser.get(auth.userId).total
+  // 未读数 = 个人消息未读 + 该用户未删除的未读官方通知
+  const msgUnread = stmts.countUnreadMessages.get(auth.userId).unread
+  const uid = String(user.id)
+  const notifUnread = stmts.countUnreadNotifications.get(uid, uid).unread
+  const unread = msgUnread + notifUnread
+  return sendJson(res, 200, { items: rows, total, unread })
+}
+
+/** POST /api/messages/:id/read — 标记单条已读 */
+function handleReadMessage(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  stmts.markMessageRead.run(Number(id), auth.userId)
   return sendJson(res, 200, { ok: true })
+}
+
+/** POST /api/messages/read-all — 全部标记已读 */
+function handleReadAllMessages(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  stmts.markAllMessagesRead.run(auth.userId)
+  return sendJson(res, 200, { ok: true })
+}
+
+/** DELETE /api/messages/:id — 删除一条自己的消息 */
+function handleDeleteMessage(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  stmts.deleteMessage.run(Number(id), auth.userId)
+  return sendJson(res, 200, { ok: true })
+}
+
+/* ---------- 管理员：联系消息管理 ---------- */
+
+function handleAdminContacts(req, res) {
+  const { auth, err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const url = new URL(req.url, 'http://localhost')
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50))
+  const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+  const items = stmts.getAllContacts.all(limit, offset)
+  const total = stmts.countContacts.get().total
+  return sendJson(res, 200, { items, total })
+}
+
+function handleAdminContactRead(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  stmts.markContactRead.run(Number(id))
+  return sendJson(res, 200, { ok: true })
+}
+
+function handleAdminContactDelete(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  stmts.deleteContact.run(Number(id))
+  return sendJson(res, 200, { ok: true })
+}
+
+/** GET /api/admin/contacts/:id/messages — 管理员查看某个联系工单的完整对话 */
+function handleAdminContactMessages(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const cid = Number(id)
+  const ticket = stmts.getContactById.get(cid)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const replies = stmts.getContactReplies.all(cid)
+  // 首条为用户留言，后续为对话记录
+  const first = {
+    id: `c-${ticket.id}`,
+    sender: 'user',
+    content: ticket.content,
+    is_read: 0,
+    created_at: ticket.created_at,
+  }
+  // 管理员打开对话后，把用户发来的回复标记已读
+  stmts.markContactRepliesReadByAdmin.run(cid)
+  return sendJson(res, 200, { ticket, messages: [first, ...replies] })
+}
+
+/** POST /api/admin/contacts/:id/status — 更新联系工单处理状态 */
+async function handleAdminContactStatus(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const body = await readJsonBody(req)
+  const status = Number(body.handle_status)
+  if (![0, 1, 2].includes(status)) {
+    return sendJson(res, 400, { error: '处理状态值不合法' })
+  }
+  const cid = Number(id)
+  const ticket = stmts.getContactById.get(cid)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const now = Date.now()
+  stmts.touchContact.run(now, status, cid)
+  return sendJson(res, 200, { ok: true, handle_status: status })
+}
+
+/** POST /api/admin/contacts/:id/reply — 管理员回复联系工单 */
+async function handleAdminContactReply(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const body = await readJsonBody(req)
+  const content = String(body.content ?? '').trim()
+  if (!content) return sendJson(res, 400, { error: '回复内容不能为空' })
+  const cid = Number(id)
+  const ticket = stmts.getContactById.get(cid)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  if (ticket.handle_status === 2) {
+    return sendJson(res, 409, { error: '工单已关闭，无法回复' })
+  }
+  const now = Date.now()
+  stmts.insertContactReply.run(cid, 'admin', content, 0, now)
+  // 更新工单状态为已回复，刷新 updated_at
+  stmts.touchContact.run(now, 1, cid)
+  return sendJson(res, 201, { ok: true })
+}
+
+/* ---------- 管理员：用户反馈管理 ---------- */
+
+function handleAdminFeedbacks(req, res) {
+  const { auth, err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const url = new URL(req.url, 'http://localhost')
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50))
+  const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+  const items = stmts.getAllFeedbacks.all(limit, offset)
+  const total = stmts.countFeedbacks.get().total
+  return sendJson(res, 200, { items, total })
+}
+
+function handleAdminFeedbackRead(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  stmts.markFeedbackRead.run(Number(id))
+  return sendJson(res, 200, { ok: true })
+}
+
+function handleAdminFeedbackDelete(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  stmts.deleteFeedback.run(Number(id))
+  return sendJson(res, 200, { ok: true })
+}
+
+/** GET /api/admin/feedbacks/:id/messages — 管理员查看某个反馈工单的完整对话 */
+function handleAdminFeedbackMessages(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const fid = Number(id)
+  const ticket = stmts.getFeedbackById.get(fid)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const replies = stmts.getFeedbackReplies.all(fid)
+  const first = {
+    id: `f-${ticket.id}`,
+    sender: 'user',
+    content: ticket.suggestion,
+    is_read: 0,
+    created_at: ticket.created_at,
+  }
+  // 管理员打开对话后，把用户发来的回复标记已读
+  stmts.markFeedbackRepliesReadByAdmin.run(fid)
+  return sendJson(res, 200, { ticket, messages: [first, ...replies] })
+}
+
+/** POST /api/admin/feedbacks/:id/status — 更新反馈工单处理状态 */
+async function handleAdminFeedbackStatus(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const body = await readJsonBody(req)
+  const status = Number(body.handle_status)
+  if (![0, 1, 2].includes(status)) {
+    return sendJson(res, 400, { error: '处理状态值不合法' })
+  }
+  const fid = Number(id)
+  const ticket = stmts.getFeedbackById.get(fid)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const now = Date.now()
+  stmts.touchFeedback.run(now, status, fid)
+  return sendJson(res, 200, { ok: true, handle_status: status })
+}
+
+/** POST /api/admin/feedbacks/:id/reply — 管理员回复反馈工单 */
+async function handleAdminFeedbackReply(req, res, id) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const body = await readJsonBody(req)
+  const content = String(body.content ?? '').trim()
+  if (!content) return sendJson(res, 400, { error: '回复内容不能为空' })
+  const fid = Number(id)
+  const ticket = stmts.getFeedbackById.get(fid)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  if (ticket.handle_status === 2) {
+    return sendJson(res, 409, { error: '工单已关闭，无法回复' })
+  }
+  const now = Date.now()
+  stmts.insertFeedbackReply.run(fid, 'admin', content, 0, now)
+  stmts.touchFeedback.run(now, 1, fid)
+  return sendJson(res, 201, { ok: true })
+}
+
+/* ---------- 用户侧：我的工单（联系 / 反馈） ---------- */
+
+/** GET /api/my/contacts — 当前用户的联系工单列表 */
+function handleMyContacts(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const items = stmts.getMyContacts.all(auth.userId)
+  return sendJson(res, 200, { items })
+}
+
+/** GET /api/my/contacts/:id — 查看某个联系工单的完整对话（仅本人） */
+function handleMyContactMessages(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const cid = Number(id)
+  const ticket = stmts.getMyContactById.get(cid, auth.userId)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const replies = stmts.getContactReplies.all(cid)
+  const first = {
+    id: `c-${ticket.id}`,
+    sender: 'user',
+    content: ticket.content,
+    is_read: 1, // 用户自己的首条消息视为已读
+    created_at: ticket.created_at,
+  }
+  // 用户打开对话后，把管理员发来的回复标记已读
+  stmts.markContactRepliesReadByUser.run(cid)
+  return sendJson(res, 200, { ticket, messages: [first, ...replies] })
+}
+
+/** POST /api/my/contacts/:id/status — 用户更新自己的联系工单状态（仅能关闭/重开） */
+async function handleMyContactStatus(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const body = await readJsonBody(req)
+  const status = Number(body.handle_status)
+  if (![0, 1, 2].includes(status)) {
+    return sendJson(res, 400, { error: '处理状态值不合法' })
+  }
+  const cid = Number(id)
+  const ticket = stmts.getMyContactById.get(cid, auth.userId)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const now = Date.now()
+  stmts.touchContact.run(now, status, cid)
+  return sendJson(res, 200, { ok: true, handle_status: status })
+}
+
+/** POST /api/my/contacts/:id/reply — 用户追问我自己的联系工单 */
+async function handleMyContactReply(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const body = await readJsonBody(req)
+  const content = String(body.content ?? '').trim()
+  if (!content) return sendJson(res, 400, { error: '回复内容不能为空' })
+  const cid = Number(id)
+  const ticket = stmts.getMyContactById.get(cid, auth.userId)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  if (ticket.handle_status === 2) {
+    return sendJson(res, 409, { error: '工单已关闭，无法回复' })
+  }
+  const now = Date.now()
+  stmts.insertContactReply.run(cid, 'user', content, 0, now)
+  stmts.touchContact.run(now, 1, cid)
+  return sendJson(res, 201, { ok: true })
+}
+
+/** GET /api/my/feedbacks — 当前用户的反馈工单列表 */
+function handleMyFeedbacks(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const items = stmts.getMyFeedbacks.all(auth.userId)
+  return sendJson(res, 200, { items })
+}
+
+/** GET /api/my/feedbacks/:id — 查看某个反馈工单的完整对话（仅本人） */
+function handleMyFeedbackMessages(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const fid = Number(id)
+  const ticket = stmts.getMyFeedbackById.get(fid, auth.userId)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const replies = stmts.getFeedbackReplies.all(fid)
+  const first = {
+    id: `f-${ticket.id}`,
+    sender: 'user',
+    content: ticket.suggestion,
+    is_read: 1,
+    created_at: ticket.created_at,
+  }
+  stmts.markFeedbackRepliesReadByUser.run(fid)
+  return sendJson(res, 200, { ticket, messages: [first, ...replies] })
+}
+
+/** POST /api/my/feedbacks/:id/status — 用户更新自己的反馈工单状态 */
+async function handleMyFeedbackStatus(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const body = await readJsonBody(req)
+  const status = Number(body.handle_status)
+  if (![0, 1, 2].includes(status)) {
+    return sendJson(res, 400, { error: '处理状态值不合法' })
+  }
+  const fid = Number(id)
+  const ticket = stmts.getMyFeedbackById.get(fid, auth.userId)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  const now = Date.now()
+  stmts.touchFeedback.run(now, status, fid)
+  return sendJson(res, 200, { ok: true, handle_status: status })
+}
+
+/** POST /api/my/feedbacks/:id/reply — 用户追问我的反馈工单 */
+async function handleMyFeedbackReply(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const body = await readJsonBody(req)
+  const content = String(body.content ?? '').trim()
+  if (!content) return sendJson(res, 400, { error: '回复内容不能为空' })
+  const fid = Number(id)
+  const ticket = stmts.getMyFeedbackById.get(fid, auth.userId)
+  if (!ticket) return sendJson(res, 404, { error: '工单不存在' })
+  if (ticket.handle_status === 2) {
+    return sendJson(res, 409, { error: '工单已关闭，无法回复' })
+  }
+  const now = Date.now()
+  stmts.insertFeedbackReply.run(fid, 'user', content, 0, now)
+  stmts.touchFeedback.run(now, 1, fid)
+  return sendJson(res, 201, { ok: true })
+}
+
+/* ---------- 未读红点统计 ---------- */
+
+/** GET /api/unread-counts — 当前用户各类未读数（含工单回复）
+ *  普通用户：消息未读 + 官方通知未读 + 工单中的管理员回复未读
+ *  管理员：消息未读 + 官方通知未读 + 用户发来的新工单/追问未读
+ */
+function handleUnreadCounts(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const user = stmts.getUserById.get(auth.userId)
+  if (!user) return sendJson(res, 401, { error: '用户不存在' })
+  const uid = String(user.id)
+
+  // 基础未读（消息 + 官方通知）
+  const msgUnread = stmts.countUnreadMessages.get(auth.userId).unread
+  const notifUnread = stmts.countUnreadNotifications.get(uid, uid).unread
+
+  let contactUnread = 0
+  let feedbackUnread = 0
+  if (user.role === 'admin') {
+    // 管理员：新工单（未读）+ 用户追问（未读回复）
+    try {
+      contactUnread = stmts.countContactsAdminUnread?.get().total ?? 0
+    } catch {
+      contactUnread = stmts.countContactsAdminUnreadReplies.get().total
+    }
+    try {
+      feedbackUnread = stmts.countFeedbacksAdminUnread?.get().total ?? 0
+    } catch {
+      feedbackUnread = stmts.countFeedbacksAdminUnreadReplies.get().total
+    }
+  } else {
+    // 普通用户：管理员的回复未读
+    contactUnread = stmts.countContactsUserUnreadReplies.get(auth.userId).total
+    feedbackUnread = stmts.countFeedbacksUserUnreadReplies.get(auth.userId).total
+  }
+
+  return sendJson(res, 200, {
+    messages: msgUnread + notifUnread,
+    contacts: contactUnread,
+    feedbacks: feedbackUnread,
+    total: msgUnread + notifUnread + contactUnread + feedbackUnread,
+  })
+}
+
+/* ---------- 官方通知（广播） ---------- */
+
+/** GET /api/notifications — 当前用户可见的官方通知（排除已删除） */
+function handleGetNotifications(req, res) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const user = stmts.getUserById.get(auth.userId)
+  if (!user) return sendJson(res, 401, { error: '用户不存在' })
+  const url = new URL(req.url, 'http://localhost')
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50))
+  const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+  const uid = String(user.id)
+  // 返回所有该用户未删除的通知
+  const rows = stmts.getNotifications.all(uid, limit, offset)
+  const total = stmts.countNotifications.get(uid).total
+  // 根据当前用户是否在 read_user_ids 中，计算 is_read
+  const items = rows.map((r) => {
+    const ids = String(r.read_user_ids || '')
+    const isRead = ids.split(',').includes(uid)
+    // 不暴露 read_user_ids 给前端
+    const { read_user_ids: _drop, ...rest } = r
+    return { ...rest, is_read: isRead ? 1 : 0 }
+  })
+  return sendJson(res, 200, { items, total })
+}
+
+/** POST /api/notifications — 管理员发布官方通知 */
+async function handleCreateNotification(req, res) {
+  const { err } = requireAdmin(req)
+  if (err) return sendJson(res, err.status, { error: err.error })
+  const body = await readJsonBody(req)
+  const title = String(body.title ?? '').trim()
+  if (!title) return sendJson(res, 400, { error: '通知标题不能为空' })
+  const content = String(body.content ?? '').slice(0, 5000)
+  const type = String(body.type ?? 'official').trim() || 'official'
+  // 新通知 read_user_ids 为空（无人已读）
+  const info = stmts.insertNotification.run(title, content, type, '', Date.now())
+  return sendJson(res, 201, { id: Number(info.lastInsertRowid) })
+}
+
+/** POST /api/notifications/:id/read — 标记单条官方通知为已读（当前用户） */
+function handleMarkNotificationRead(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const user = stmts.getUserById.get(auth.userId)
+  if (!user) return sendJson(res, 401, { error: '用户不存在' })
+  stmts.markNotificationRead.run(String(user.id), String(user.id), Number(id))
+  return sendJson(res, 200, { ok: true })
+}
+
+/** DELETE /api/notifications/:id — 删除官方通知
+ *  管理员与普通用户逻辑一致：把当前用户 id 加入 delete_user_ids，
+ *  该通知不再显示给该用户，其他用户仍可见。
+ */
+function handleDeleteNotification(req, res, id) {
+  const auth = authenticate(req)
+  if (!auth) return sendJson(res, 401, { error: '未登录' })
+  const user = stmts.getUserById.get(auth.userId)
+  if (!user) return sendJson(res, 401, { error: '用户不存在' })
+  const uid = String(user.id)
+  stmts.deleteNotificationForUser.run(uid, uid, Number(id))
+  return sendJson(res, 200, { ok: true })
+}
+
+/** GET /api/notifications/updates — 公开的更新日志（type=updates），无需登录 */
+function handleGetUpdateLogs(req, res) {
+  const items = stmts.getUpdateLogs.all()
+  return sendJson(res, 200, { items })
 }
 
 function handleMe(req, res) {
   const auth = authenticate(req)
   if (!auth) return sendJson(res, 401, { error: '未登录' })
-  const user = getUserById.get(auth.userId)
+  const user = stmts.getUserById.get(auth.userId)
   if (!user) return sendJson(res, 401, { error: '用户不存在' })
   return sendJson(res, 200, { user: publicUser(user) })
 }
 
-// users 表按主键查询
-const getUserById = db.prepare('SELECT * FROM users WHERE id = ?')
 // 邮箱唯一性检查（排除自身，用于换绑场景）
 const findOtherByEmail = db.prepare('SELECT * FROM users WHERE email = ? AND id != ?')
 const updateUserProfile = db.prepare(
@@ -290,7 +777,7 @@ async function handlePatchMe(req, res) {
   const auth = authenticate(req)
   if (!auth) return sendJson(res, 401, { error: '未登录' })
 
-  const user = getUserById.get(auth.userId)
+  const user = stmts.getUserById.get(auth.userId)
   if (!user) return sendJson(res, 401, { error: '用户不存在' })
 
   const body = await readJsonBody(req)
@@ -360,7 +847,7 @@ async function handlePatchMe(req, res) {
     updateUserPassword.run(next.hash, next.salt, user.id)
   }
 
-  return sendJson(res, 200, { user: publicUser(getUserById.get(user.id)) })
+  return sendJson(res, 200, { user: publicUser(stmts.getUserById.get(user.id)) })
 }
 
 /** GET /api/data — 拉取当前用户全部个人数据，返回 { key: value } */
@@ -790,6 +1277,31 @@ function projectToStructured(userId, key, value) {
         throw err
       }
     }
+
+    // 活动记录：派生活跃天数，达到 7 / 30 天时插入成就消息（去重）
+    if (key === 'deepsea.activity.v1' && Array.isArray(parsed)) {
+      const days = new Set()
+      for (const item of parsed) {
+        if (!item?.t) continue
+        const d = new Date(item.t)
+        days.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
+      }
+      const activeDays = days.size
+      const thresholds = [
+        { days: 7, title: '🎉 连续活跃 7 天，获得成就徽章', content: '太棒了！你已经连续使用深海工作区 7 天，保持这份节奏，继续加油！' },
+        { days: 30, title: '🏆 连续活跃 30 天，获得坚持成就', content: '了不起！你已经连续活跃 30 天，这份坚持弥足珍贵，深海工作区为你喝彩！' },
+      ]
+      for (const t of thresholds) {
+        if (activeDays >= t.days) {
+          const exists = db.prepare(
+            `SELECT 1 FROM messages WHERE user_id = ? AND type = 'achievement' AND title = ? LIMIT 1`,
+          ).get(userId, t.title)
+          if (!exists) {
+            stmts.insertMessage.run(userId, t.title, t.content, 'achievement', Date.now())
+          }
+        }
+      }
+    }
   } catch (err) {
     // 投影失败不影响主同步：JSON 仍保存在 app_data，仅记录日志
     console.error(`结构化投影失败 user=${userId} key=${key}:`, err.message)
@@ -871,6 +1383,107 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/data' && method === 'GET') return handleGetData(req, res)
     if (pathname === '/api/data' && method === 'PUT') return await handlePutData(req, res)
     if (pathname === '/api/data' && method === 'DELETE') return handleClearData(req, res)
+
+    // 系统消息
+    if (pathname === '/api/messages' && method === 'POST') return await handleCreateMessage(req, res)
+    if (pathname === '/api/messages' && method === 'GET') return handleGetMessages(req, res)
+    if (pathname === '/api/messages/read-all' && method === 'POST') return handleReadAllMessages(req, res)
+    {
+      const m = /^\/api\/messages\/(\d+)\/read$/.exec(pathname)
+      if (m && method === 'POST') return handleReadMessage(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/messages\/(\d+)$/.exec(pathname)
+      if (m && method === 'DELETE') return handleDeleteMessage(req, res, m[1])
+    }
+
+    // 管理员：联系消息 / 用户反馈
+    if (pathname === '/api/admin/contacts' && method === 'GET') return handleAdminContacts(req, res)
+    if (pathname === '/api/admin/feedbacks' && method === 'GET') return handleAdminFeedbacks(req, res)
+    {
+      const m = /^\/api\/admin\/contacts\/(\d+)\/read$/.exec(pathname)
+      if (m && method === 'POST') return handleAdminContactRead(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/contacts\/(\d+)\/messages$/.exec(pathname)
+      if (m && method === 'GET') return handleAdminContactMessages(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/contacts\/(\d+)\/status$/.exec(pathname)
+      if (m && method === 'POST') return await handleAdminContactStatus(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/contacts\/(\d+)\/reply$/.exec(pathname)
+      if (m && method === 'POST') return await handleAdminContactReply(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/contacts\/(\d+)$/.exec(pathname)
+      if (m && method === 'DELETE') return handleAdminContactDelete(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/feedbacks\/(\d+)\/read$/.exec(pathname)
+      if (m && method === 'POST') return handleAdminFeedbackRead(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/feedbacks\/(\d+)\/messages$/.exec(pathname)
+      if (m && method === 'GET') return handleAdminFeedbackMessages(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/feedbacks\/(\d+)\/status$/.exec(pathname)
+      if (m && method === 'POST') return await handleAdminFeedbackStatus(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/feedbacks\/(\d+)\/reply$/.exec(pathname)
+      if (m && method === 'POST') return await handleAdminFeedbackReply(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/admin\/feedbacks\/(\d+)$/.exec(pathname)
+      if (m && method === 'DELETE') return handleAdminFeedbackDelete(req, res, m[1])
+    }
+
+    // 用户侧：我的工单（联系 / 反馈）
+    if (pathname === '/api/unread-counts' && method === 'GET') return handleUnreadCounts(req, res)
+    if (pathname === '/api/my/contacts' && method === 'GET') return handleMyContacts(req, res)
+    if (pathname === '/api/my/feedbacks' && method === 'GET') return handleMyFeedbacks(req, res)
+    {
+      const m = /^\/api\/my\/contacts\/(\d+)\/status$/.exec(pathname)
+      if (m && method === 'POST') return await handleMyContactStatus(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/my\/contacts\/(\d+)\/reply$/.exec(pathname)
+      if (m && method === 'POST') return await handleMyContactReply(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/my\/feedbacks\/(\d+)\/status$/.exec(pathname)
+      if (m && method === 'POST') return await handleMyFeedbackStatus(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/my\/feedbacks\/(\d+)\/reply$/.exec(pathname)
+      if (m && method === 'POST') return await handleMyFeedbackReply(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/my\/contacts\/(\d+)$/.exec(pathname)
+      if (m && method === 'GET') return handleMyContactMessages(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/my\/feedbacks\/(\d+)$/.exec(pathname)
+      if (m && method === 'GET') return handleMyFeedbackMessages(req, res, m[1])
+    }
+
+    // 官方通知
+    if (pathname === '/api/notifications' && method === 'GET') return handleGetNotifications(req, res)
+    if (pathname === '/api/notifications' && method === 'POST') return await handleCreateNotification(req, res)
+    // 更新日志（公开），需放在 /:id 路由之前
+    if (pathname === '/api/notifications/updates' && method === 'GET') return handleGetUpdateLogs(req, res)
+    {
+      const m = /^\/api\/notifications\/(\d+)\/read$/.exec(pathname)
+      if (m && method === 'POST') return handleMarkNotificationRead(req, res, m[1])
+    }
+    {
+      const m = /^\/api\/notifications\/(\d+)$/.exec(pathname)
+      if (m && method === 'DELETE') return handleDeleteNotification(req, res, m[1])
+    }
+
     if (pathname.startsWith('/api/')) return sendJson(res, 404, { error: 'not found' })
 
     // 生产模式托管前端；开发模式未构建 dist 时给出提示

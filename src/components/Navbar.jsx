@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { authStore, logout } from '../lib/auth.js'
+import { messageStore } from '../lib/message.js'
 
 const NAV_ITEMS = [
   { hash: '#/', label: '首页' },
@@ -19,8 +20,52 @@ function goProfileSection(section) {
 }
 
 const PROFILE_SUBMENU = [
-  { key: 'dashboard', label: '个人中心' },
+  { key: 'dashboard', label: '个人中心', icon: 'home' },
+  { key: 'message', label: '消息中心', icon: 'bell' },
 ]
+
+/* 小图标：home 小房子 / bell 小铃铛 */
+function SubmenuIcon({ name }) {
+  if (name === 'home') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M2.5 8 8 3.5 13.5 8M4.5 7.2V13h7V7.2M7 13v-3.3h2V13"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinejoin="miter"
+        />
+      </svg>
+    )
+  }
+  if (name === 'bell') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M4.5 6.2a3.5 3.5 0 0 1 7 0V9.5l.9 1.5H3.6L4.5 9.5V6.2zM6.5 13a1.5 1.5 0 0 0 3 0"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinejoin="miter"
+          strokeLinecap="round"
+        />
+      </svg>
+    )
+  }
+  if (name === 'logout') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M6.5 13H3.5V3h3M10.5 11l3-3-3-3M13.5 8H6.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinejoin="miter"
+          strokeLinecap="round"
+        />
+      </svg>
+    )
+  }
+  return null
+}
 
 /* 「更多功能」下拉：放置规划中的功能入口（soon = 敬请期待占位，暂不跳转） */
 const MORE_MENU = [
@@ -38,6 +83,8 @@ function Navbar({
 }) {
   // 订阅登录态：登录后显示用户名 + 退出，未登录显示登录按钮
   const user = useSyncExternalStore(authStore.subscribe, authStore.getUser)
+  // 订阅消息未读数：消息中心菜单项显示红点
+  const unread = useSyncExternalStore(messageStore.subscribe, messageStore.getUnread)
 
   const handleLogout = async () => {
     await logout()
@@ -131,10 +178,22 @@ function Navbar({
                       className="nav-user-dropdown-item"
                       role="menuitem"
                       onClick={() => {
-                        goProfileSection(item.key)
+                        if (item.key === 'message') {
+                          location.hash = '#/message'
+                        } else {
+                          goProfileSection(item.key)
+                        }
                       }}
                     >
                       {item.label}
+                      <span className="nav-user-dropdown-icon">
+                        <SubmenuIcon name={item.icon} />
+                        {item.key === 'message' && unread > 0 && (
+                          <span className="nav-user-dropdown-dot" aria-label={`${unread} 条未读`}>
+                            {unread > 99 ? '99+' : unread}
+                          </span>
+                        )}
+                      </span>
                     </button>
                   ))}
                   <button
@@ -144,6 +203,9 @@ function Navbar({
                     onClick={handleLogout}
                   >
                     退出登录
+                    <span className="nav-user-dropdown-icon">
+                      <SubmenuIcon name="logout" />
+                    </span>
                   </button>
                 </div>
               </div>
@@ -326,11 +388,23 @@ function Navbar({
                           type="button"
                           className="nav-drawer-submenu-item"
                           onClick={() => {
-                            goProfileSection(item.key)
+                            if (item.key === 'message') {
+                              location.hash = '#/message'
+                            } else {
+                              goProfileSection(item.key)
+                            }
                             onToggleMobile()
                           }}
                         >
                           {item.label}
+                          <span className="nav-user-dropdown-icon">
+                            <SubmenuIcon name={item.icon} />
+                            {item.key === 'message' && unread > 0 && (
+                              <span className="nav-user-dropdown-dot" aria-label={`${unread} 条未读`}>
+                                {unread > 99 ? '99+' : unread}
+                              </span>
+                            )}
+                          </span>
                         </button>
                       ))}
                       <button
@@ -342,6 +416,9 @@ function Navbar({
                         }}
                       >
                         退出登录
+                        <span className="nav-user-dropdown-icon">
+                          <SubmenuIcon name="logout" />
+                        </span>
                       </button>
                     </div>
                   </>

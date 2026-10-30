@@ -1,6 +1,6 @@
 /* 产品入口：站内真实路由 */
 const PRODUCT_LINKS = [
-  { hash: '#/goals', label: '目标管理' },
+  { hash: '#/goals', label: '目标与任务' },
   { hash: '#/pomodoro', label: '番茄时钟' },
   { hash: '#/schedule', label: '课程表' },
   { hash: '#/calendar', label: '行程表' },
@@ -35,7 +35,10 @@ function Footer() {
               深海工作区
             </span>
             <p className="footer-tag">
-              目标、任务、专注、记忆与笔记的一体化工作空间。把每一天沉入深海，安静而高效。
+              把喧嚣留在水面，把专注沉入深海。
+              从目标规划到知识沉淀，为你打造一个无干扰、极简硬核的个人效率闭环。
+              从目标拆解、番茄专注，到闪卡记忆与履历输出，一个纯粹、完整的个人生产力系统。
+              涵盖规划、执行与沉淀的全链路工作空间。
             </p>
           </div>
 

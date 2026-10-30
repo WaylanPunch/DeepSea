@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
   email         TEXT    UNIQUE,                   -- 邮箱（可选项，填写后唯一，也可用于登录）
   password_hash TEXT   NOT NULL,                  -- scrypt 派生密钥（hex）
   salt          TEXT    NOT NULL,                 -- 每个用户独立的随机盐（hex）
+  role          TEXT    NOT NULL DEFAULT 'user',  -- user 普通用户 / admin 管理员
   created_at    INTEGER NOT NULL                  -- 注册时间（毫秒时间戳）
 );
 
@@ -281,7 +282,7 @@ CREATE INDEX IF NOT EXISTS idx_resume_applications_status ON resume_applications
 -- 用户反馈：意见反馈表单收集，登录用户可回填账户信息，未登录也可提交
 CREATE TABLE IF NOT EXISTS feedbacks (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
   name       TEXT    NOT NULL DEFAULT '',
   email      TEXT    NOT NULL DEFAULT '',
   age        INTEGER,
@@ -291,28 +292,86 @@ CREATE TABLE IF NOT EXISTS feedbacks (
   likes      TEXT    NOT NULL DEFAULT '',
   dislikes   TEXT    NOT NULL DEFAULT '',
   suggestion TEXT    NOT NULL DEFAULT '',
-  is_read    INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  is_read    INTEGER NOT NULL DEFAULT 0,          -- 管理员侧：是否存在待处理的新内容（用户消息未读）
+  handle_status INTEGER NOT NULL DEFAULT 0,       -- 0 待处理 / 1 已回复 / 2 已关闭
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0           -- 最后一条消息时间，用于最新活动排序
 );
 
 CREATE INDEX IF NOT EXISTS idx_feedbacks_user ON feedbacks(user_id);
 CREATE INDEX IF NOT EXISTS idx_feedbacks_created ON feedbacks(created_at);
 
--- 联系我们：用户通过联系表单提交的消息，仅落库留存（默认未读）
+-- 联系我们：用户通过联系表单提交的消息，作为工单主表（默认未读）
 CREATE TABLE IF NOT EXISTS contacts (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
   name       TEXT    NOT NULL DEFAULT '',
   email      TEXT    NOT NULL DEFAULT '',
   subject    TEXT    NOT NULL DEFAULT '',
   category   TEXT    NOT NULL DEFAULT '',
   content    TEXT    NOT NULL DEFAULT '',
-  is_read    INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  is_read    INTEGER NOT NULL DEFAULT 0,          -- 管理员侧：是否存在待处理的新内容
+  handle_status INTEGER NOT NULL DEFAULT 0,       -- 0 待处理 / 1 已回复 / 2 已关闭
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_contacts_user ON contacts(user_id);
 CREATE INDEX IF NOT EXISTS idx_contacts_created ON contacts(created_at);
+
+-- 联系我们：对话记录（首条为 contacts.content，后续为双方回复）
+CREATE TABLE IF NOT EXISTS contact_replies (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  sender     TEXT    NOT NULL,                    -- user / admin
+  content    TEXT    NOT NULL DEFAULT '',
+  is_read    INTEGER NOT NULL DEFAULT 0,          -- 0 未读 / 1 已读（对接收方而言）
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_contact_replies_contact ON contact_replies(contact_id, created_at);
+
+-- 意见反馈：对话记录（首条为 feedbacks.suggestion，后续为双方回复）
+CREATE TABLE IF NOT EXISTS feedback_replies (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  feedback_id INTEGER NOT NULL REFERENCES feedbacks(id) ON DELETE CASCADE,
+  sender     TEXT    NOT NULL,                    -- user / admin
+  content    TEXT    NOT NULL DEFAULT '',
+  is_read    INTEGER NOT NULL DEFAULT 0,          -- 0 未读 / 1 已读（对接收方而言）
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_replies_feedback ON feedback_replies(feedback_id, created_at);
+
+-- 系统消息：推送给用户的通知（系统提醒 / 任务成就 / 官方通知等）
+CREATE TABLE IF NOT EXISTS messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title      TEXT    NOT NULL,
+  content    TEXT    NOT NULL DEFAULT '',
+  type       TEXT    NOT NULL DEFAULT 'system',   -- system / task / achievement / official
+  is_read    INTEGER NOT NULL DEFAULT 0,          -- 0 未读 / 1 已读
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(user_id, is_read);
+
+-- 官方通知：面向所有用户的广播消息（不绑定 user_id）。
+-- 用户只看到自己注册当天及之后发布的通知。
+-- read_user_ids 存已读用户的 id，逗号分隔（如 "1,3,7"），空串表示无人已读。
+-- delete_user_ids 存已删除该通知的用户 id，逗号分隔；用户的 id 在此列表中时不再显示给该用户。
+CREATE TABLE IF NOT EXISTS notifications (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  title           TEXT    NOT NULL,
+  content         TEXT    NOT NULL DEFAULT '',
+  type            TEXT    NOT NULL DEFAULT 'official', -- 通知类型，默认 official
+  read_user_ids   TEXT    NOT NULL DEFAULT '',         -- 已读用户 id 列表，逗号分隔
+  delete_user_ids TEXT    NOT NULL DEFAULT '',         -- 已删除该通知的用户 id 列表，逗号分隔
+  created_at      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC);
 `)
 
 /* ---------- 轻量迁移：为已存在的库补充新列（node:sqlite 不支持 ADD COLUMN IF NOT EXISTS） ---------- */
@@ -327,6 +386,8 @@ function ensureColumn(table, column, ddl) {
 // 昵称（展示名，缺省回退为账户名）；头像为压缩后的 data URL，可空
 ensureColumn('users', 'display_name', 'display_name TEXT')
 ensureColumn('users', 'avatar', 'avatar TEXT')
+// 账户角色：user 普通用户 / admin 管理员（存量库迁移，默认 user）
+ensureColumn('users', 'role', "role TEXT NOT NULL DEFAULT 'user'")
 
 // 课程表：早/晚自习设置字段（存量库迁移）
 ensureColumn('schedule_settings', 'morning_study', 'morning_study INTEGER NOT NULL DEFAULT 1')
@@ -339,6 +400,35 @@ ensureColumn('schedule_settings', 'evening_len', 'evening_len INTEGER NOT NULL D
 // 反馈与联系消息的已读标记（0 未读 / 1 已读），存量库补充该列
 ensureColumn('feedbacks', 'is_read', 'is_read INTEGER NOT NULL DEFAULT 0')
 ensureColumn('contacts', 'is_read', 'is_read INTEGER NOT NULL DEFAULT 0')
+
+// 工单对话：handle_status（0 待处理 / 1 已回复 / 2 已关闭）与 updated_at（最后活动时间），存量库补充该列
+ensureColumn('contacts', 'handle_status', 'handle_status INTEGER NOT NULL DEFAULT 0')
+ensureColumn('contacts', 'updated_at', 'updated_at INTEGER NOT NULL DEFAULT 0')
+ensureColumn('feedbacks', 'handle_status', 'handle_status INTEGER NOT NULL DEFAULT 0')
+ensureColumn('feedbacks', 'updated_at', 'updated_at INTEGER NOT NULL DEFAULT 0')
+
+// updated_at 列依赖 ensureColumn 迁移，故在迁移后创建相关索引
+db.exec('CREATE INDEX IF NOT EXISTS idx_contacts_updated ON contacts(updated_at)')
+db.exec('CREATE INDEX IF NOT EXISTS idx_feedbacks_updated ON feedbacks(updated_at)')
+
+// 官方通知：type（默认 official）、read_user_ids / delete_user_ids（用户 id 列表，逗号分隔），存量库补充该列
+ensureColumn('notifications', 'type', "type TEXT NOT NULL DEFAULT 'official'")
+ensureColumn('notifications', 'read_user_ids', "read_user_ids TEXT NOT NULL DEFAULT ''")
+ensureColumn('notifications', 'delete_user_ids', "delete_user_ids TEXT NOT NULL DEFAULT ''")
+
+/* ---------- 首个账户自动提升为管理员 ---------- */
+// 注册时间最早的账户默认设为 admin，便于部署后第一时间管理后台；
+// 若需更多管理员，可直接在数据库 UPDATE users SET role='admin' WHERE id=?
+try {
+  const first = db.prepare(
+    `SELECT id FROM users ORDER BY created_at ASC LIMIT 1`,
+  ).get()
+  if (first) {
+    db.prepare(`UPDATE users SET role = 'admin' WHERE id = ? AND (role IS NULL OR role = 'user')`).run(first.id)
+  }
+} catch (err) {
+  console.error('管理员初始化失败：', err.message)
+}
 
 /* ---------- 预编译语句 ---------- */
 
@@ -500,17 +590,219 @@ export const stmts = {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ),
 
-  /* 用户反馈（append-only，仅插入） */
+  /* 用户反馈（工单主消息） */
   insertFeedback: db.prepare(
-    `INSERT INTO feedbacks (user_id, name, email, age, education, major, status, likes, dislikes, suggestion, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO feedbacks (user_id, name, email, age, education, major, status, likes, dislikes, suggestion, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ),
 
-  /* 联系表单（append-only，仅插入） */
+  /* 联系表单（工单主消息） */
   insertContact: db.prepare(
-    `INSERT INTO contacts (user_id, name, email, subject, category, content, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO contacts (user_id, name, email, subject, category, content, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ),
+
+  /* 系统消息 */
+  insertMessage: db.prepare(
+    `INSERT INTO messages (user_id, title, content, type, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ),
+  getMessagesByUser: db.prepare(
+    `SELECT id, title, content, type, is_read, created_at
+     FROM messages WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+  ),
+  countMessagesByUser: db.prepare(
+    `SELECT COUNT(*) AS total FROM messages WHERE user_id = ?`,
+  ),
+  countUnreadMessages: db.prepare(
+    `SELECT COUNT(*) AS unread FROM messages WHERE user_id = ? AND is_read = 0`,
+  ),
+  markMessageRead: db.prepare(
+    `UPDATE messages SET is_read = 1 WHERE id = ? AND user_id = ?`,
+  ),
+  markAllMessagesRead: db.prepare(
+    `UPDATE messages SET is_read = 1 WHERE user_id = ?`,
+  ),
+  deleteMessage: db.prepare(
+    `DELETE FROM messages WHERE id = ? AND user_id = ?`,
+  ),
+
+  /* 官方通知（广播，所有用户可见注册时间之后的通知） */
+  insertNotification: db.prepare(
+    `INSERT INTO notifications (title, content, type, read_user_ids, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ),
+  // 查询某用户可见的通知：排除该用户已删除的（delete_user_ids 不含其 id）。
+  // 参数顺序：userId, limit, offset
+  getNotifications: db.prepare(
+    `SELECT id, title, content, type, read_user_ids, created_at
+     FROM notifications
+     WHERE NOT (',' || delete_user_ids || ',' LIKE '%,' || ? || ',%')
+     ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+  ),
+  // 统计某用户可见的通知总数（排除已删除）
+  countNotifications: db.prepare(
+    `SELECT COUNT(*) AS total FROM notifications
+     WHERE NOT (',' || delete_user_ids || ',' LIKE '%,' || ? || ',%')`,
+  ),
+  // 统计某用户未读通知数：read_user_ids 不包含该用户 id 即未读，且未被该用户删除。
+  // 用前后加逗号的 LIKE 精确匹配，避免 "1" 误匹配 "11"。
+  countUnreadNotifications: db.prepare(
+    `SELECT COUNT(*) AS unread FROM notifications
+     WHERE NOT (',' || read_user_ids || ',' LIKE '%,' || ? || ',%')
+       AND NOT (',' || delete_user_ids || ',' LIKE '%,' || ? || ',%')`,
+  ),
+  // 标记已读：把用户 id 追加到 read_user_ids（若尚未存在）。
+  // 用 CASE WHEN 避免重复追加。
+  markNotificationRead: db.prepare(
+    `UPDATE notifications
+     SET read_user_ids = CASE
+       WHEN ',' || read_user_ids || ',' LIKE '%,' || ? || ',%' THEN read_user_ids
+       ELSE TRIM(read_user_ids || ',' || ?, ',')
+     END
+     WHERE id = ?`,
+  ),
+  // 用户端删除：把用户 id 追加到 delete_user_ids（若尚未存在），该通知不再显示给该用户。
+  deleteNotificationForUser: db.prepare(
+    `UPDATE notifications
+     SET delete_user_ids = CASE
+       WHEN ',' || delete_user_ids || ',' LIKE '%,' || ? || ',%' THEN delete_user_ids
+       ELSE TRIM(delete_user_ids || ',' || ?, ',')
+     END
+     WHERE id = ?`,
+  ),
+  // 管理员端删除：彻底删除该通知
+  deleteNotification: db.prepare(`DELETE FROM notifications WHERE id = ?`),
+  // 公开：更新日志（type=updates），所有访客可见
+  getUpdateLogs: db.prepare(
+    `SELECT id, title, content, created_at
+     FROM notifications WHERE type = 'updates'
+     ORDER BY created_at DESC, id DESC`,
+  ),
+
+  /* 管理员：联系消息管理 */
+  getAllContacts: db.prepare(
+    `SELECT c.id, c.user_id, c.name, c.email, c.subject, c.category, c.content, c.is_read, c.handle_status, c.created_at, c.updated_at,
+            (SELECT COUNT(*) FROM contact_replies r WHERE r.contact_id = c.id AND r.sender = 'user' AND r.is_read = 0) AS unread_reply_count
+     FROM contacts c ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?`,
+  ),
+  countContacts: db.prepare(`SELECT COUNT(*) AS total FROM contacts`),
+  getContactById: db.prepare(
+    `SELECT id, user_id, name, email, subject, category, content, is_read, handle_status, created_at, updated_at
+     FROM contacts WHERE id = ?`,
+  ),
+  markContactRead: db.prepare(`UPDATE contacts SET is_read = 1 WHERE id = ?`),
+  deleteContact: db.prepare(`DELETE FROM contacts WHERE id = ?`),
+
+  /* 联系消息：对话记录 */
+  getContactReplies: db.prepare(
+    `SELECT id, contact_id, sender, content, is_read, created_at
+     FROM contact_replies WHERE contact_id = ? ORDER BY created_at ASC, id ASC`,
+  ),
+  insertContactReply: db.prepare(
+    `INSERT INTO contact_replies (contact_id, sender, content, is_read, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ),
+  touchContact: db.prepare(
+    `UPDATE contacts SET updated_at = ?, handle_status = ? WHERE id = ?`,
+  ),
+  // 管理员统计：发给管理员（sender=user）且未读的回复数 = 待处理新工单/追问
+  countContactsAdminUnreadReplies: db.prepare(
+    `SELECT COUNT(*) AS total FROM contact_replies
+     WHERE sender = 'user' AND is_read = 0`,
+  ),
+  // 管理员统计：未读工单（ticket 未读）+ 未读用户回复
+  countContactsAdminUnread: db.prepare(
+    `SELECT COUNT(DISTINCT c.id) AS total
+     FROM contacts c
+     LEFT JOIN contact_replies r ON r.contact_id = c.id AND r.sender = 'user' AND r.is_read = 0
+     WHERE c.is_read = 0 OR r.id IS NOT NULL`,
+  ),
+  // 管理员统计：有未读用户回复的工单数（用于列表红点展示）
+  markContactRepliesReadByAdmin: db.prepare(
+    `UPDATE contact_replies SET is_read = 1 WHERE contact_id = ? AND sender = 'user'`,
+  ),
+
+  /* 管理员：用户反馈管理 */
+  getAllFeedbacks: db.prepare(
+    `SELECT f.id, f.user_id, f.name, f.email, f.age, f.education, f.major, f.status, f.likes, f.dislikes, f.suggestion, f.is_read, f.handle_status, f.created_at, f.updated_at,
+            (SELECT COUNT(*) FROM feedback_replies r WHERE r.feedback_id = f.id AND r.sender = 'user' AND r.is_read = 0) AS unread_reply_count
+     FROM feedbacks f ORDER BY f.updated_at DESC, f.id DESC LIMIT ? OFFSET ?`,
+  ),
+  countFeedbacks: db.prepare(`SELECT COUNT(*) AS total FROM feedbacks`),
+  getFeedbackById: db.prepare(
+    `SELECT id, user_id, name, email, age, education, major, status, likes, dislikes, suggestion, is_read, handle_status, created_at, updated_at
+     FROM feedbacks WHERE id = ?`,
+  ),
+  markFeedbackRead: db.prepare(`UPDATE feedbacks SET is_read = 1 WHERE id = ?`),
+  deleteFeedback: db.prepare(`DELETE FROM feedbacks WHERE id = ?`),
+
+  /* 反馈消息：对话记录 */
+  getFeedbackReplies: db.prepare(
+    `SELECT id, feedback_id, sender, content, is_read, created_at
+     FROM feedback_replies WHERE feedback_id = ? ORDER BY created_at ASC, id ASC`,
+  ),
+  insertFeedbackReply: db.prepare(
+    `INSERT INTO feedback_replies (feedback_id, sender, content, is_read, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ),
+  touchFeedback: db.prepare(
+    `UPDATE feedbacks SET updated_at = ?, handle_status = ? WHERE id = ?`,
+  ),
+  countFeedbacksAdminUnreadReplies: db.prepare(
+    `SELECT COUNT(*) AS total FROM feedback_replies
+     WHERE sender = 'user' AND is_read = 0`,
+  ),
+  countFeedbacksAdminUnread: db.prepare(
+    `SELECT COUNT(DISTINCT f.id) AS total
+     FROM feedbacks f
+     LEFT JOIN feedback_replies r ON r.feedback_id = f.id AND r.sender = 'user' AND r.is_read = 0
+     WHERE f.is_read = 0 OR r.id IS NOT NULL`,
+  ),
+  markFeedbackRepliesReadByAdmin: db.prepare(
+    `UPDATE feedback_replies SET is_read = 1 WHERE feedback_id = ? AND sender = 'user'`,
+  ),
+
+  /* 用户侧：我的联系工单 */
+  getMyContacts: db.prepare(
+    `SELECT c.id, c.user_id, c.name, c.email, c.subject, c.category, c.content, c.is_read, c.handle_status, c.created_at, c.updated_at,
+            (SELECT COUNT(*) FROM contact_replies r WHERE r.contact_id = c.id AND r.sender = 'admin' AND r.is_read = 0) AS unread_reply_count
+     FROM contacts c WHERE c.user_id = ? ORDER BY c.updated_at DESC, c.id DESC`,
+  ),
+  getMyContactById: db.prepare(
+    `SELECT id, user_id, name, email, subject, category, content, is_read, handle_status, created_at, updated_at
+     FROM contacts WHERE id = ? AND user_id = ?`,
+  ),
+  markContactRepliesReadByUser: db.prepare(
+    `UPDATE contact_replies SET is_read = 1 WHERE contact_id = ? AND sender = 'admin'`,
+  ),
+  countContactsUserUnreadReplies: db.prepare(
+    `SELECT COUNT(*) AS total FROM contact_replies
+     WHERE sender = 'admin' AND is_read = 0
+       AND contact_id IN (SELECT id FROM contacts WHERE user_id = ?)`,
+  ),
+
+  /* 用户侧：我的反馈工单 */
+  getMyFeedbacks: db.prepare(
+    `SELECT f.id, f.user_id, f.name, f.email, f.age, f.education, f.major, f.status, f.likes, f.dislikes, f.suggestion, f.is_read, f.handle_status, f.created_at, f.updated_at,
+            (SELECT COUNT(*) FROM feedback_replies r WHERE r.feedback_id = f.id AND r.sender = 'admin' AND r.is_read = 0) AS unread_reply_count
+     FROM feedbacks f WHERE f.user_id = ? ORDER BY f.updated_at DESC, f.id DESC`,
+  ),
+  getMyFeedbackById: db.prepare(
+    `SELECT id, user_id, name, email, age, education, major, status, likes, dislikes, suggestion, is_read, handle_status, created_at, updated_at
+     FROM feedbacks WHERE id = ? AND user_id = ?`,
+  ),
+  markFeedbackRepliesReadByUser: db.prepare(
+    `UPDATE feedback_replies SET is_read = 1 WHERE feedback_id = ? AND sender = 'admin'`,
+  ),
+  countFeedbacksUserUnreadReplies: db.prepare(
+    `SELECT COUNT(*) AS total FROM feedback_replies
+     WHERE sender = 'admin' AND is_read = 0
+       AND feedback_id IN (SELECT id FROM feedbacks WHERE user_id = ?)`,
+  ),
+
+  /* 管理员：按 id 查用户 */
+  getUserById: db.prepare(`SELECT id, username, email, display_name, avatar, role, created_at FROM users WHERE id = ?`),
 }
 
 /** 清理过期会话（服务启动与定时调用） */

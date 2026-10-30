@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { motion } from 'motion/react'
 import { login, register, resetPassword } from '../lib/auth.js'
+import { queueToast, useToast } from '../components/Toast.jsx'
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -76,6 +77,7 @@ function PasswordField({ label, value, onChange, placeholder, autoComplete }) {
  * 登录成功后刷新页面回到来源路由（默认首页），各页面从服务端拉取最新数据。
  */
 export default function Login() {
+  const toast = useToast()
   const [mode, setMode] = useState('login') // 'login' | 'register' | 'reset'
   const [account, setAccount] = useState('')
   const [username, setUsername] = useState('')
@@ -120,7 +122,11 @@ export default function Login() {
   async function handleSubmit(e) {
     e.preventDefault()
     const msg = validate()
-    if (msg) return setError(msg)
+    if (msg) {
+      setError(msg)
+      toast.error(msg)
+      return
+    }
 
     setPending(true)
     setError('')
@@ -136,15 +142,19 @@ export default function Login() {
         setNotice('密码已重置，请使用新密码登录')
         setMode('login')
         setPending(false)
+        toast.success('密码已重置，请使用新密码登录')
         return
       }
       // 登录后整页刷新，各页面会按需从服务端拉取最新数据
       const back = sessionStorage.getItem('deepsea.preHash') || '#/'
       sessionStorage.removeItem('deepsea.preHash')
+      queueToast(mode === 'login' ? '登录成功，正在进入工作区' : '注册成功，正在进入工作区')
       location.hash = back
       location.reload()
     } catch (err) {
-      setError(err.message || '操作失败，请稍后再试')
+      const text = err.message || '操作失败，请稍后再试'
+      setError(text)
+      toast.error(text)
       setPending(false)
     }
   }

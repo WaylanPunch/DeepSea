@@ -52,6 +52,19 @@ const TOOL_ICONS = {
       <path d="M9 7.5V5.5h6v2M3.5 12.5h17" />
     </svg>
   ),
+  message: (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="3.5" y="4.5" width="17" height="13" rx="2" />
+      <path d="M3.5 7.5l8.5 6 8.5-6M8 17.5l2 3M16 17.5l-2 3" />
+    </svg>
+  ),
+  profile: (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="10" r="2.6" />
+      <path d="M7 18c.8-2 2.6-3 5-3s4.2 1 5 3" />
+    </svg>
+  ),
 }
 
 const TOOLS = [
@@ -147,6 +160,34 @@ const TOOLS = [
       '投递追踪看板',
     ],
   },
+  {
+    num: '08',
+    icon: 'message',
+    title: '消息中心',
+    en: 'MESSAGES',
+    href: '#/message',
+    cta: '查看消息',
+    points: [
+      '系统提醒与任务成就聚合',
+      '官方通知与更新日志广播',
+      '管理员可发布通知与处理反馈',
+      '未读红点在导航栏即时提醒',
+    ],
+  },
+  {
+    num: '09',
+    icon: 'profile',
+    title: '个人中心',
+    en: 'PROFILE',
+    href: '#/profile',
+    cta: '进入个人中心',
+    points: [
+      '仪表盘汇总裁关键数据',
+      '活动热力图与连续活跃统计',
+      '账号设置、头像与密码管理',
+      '一键清除与云端数据管理',
+    ],
+  },
 ]
 
 const FEATURES = [
@@ -156,6 +197,9 @@ const FEATURES = [
   { num: '04', title: '间隔重复', desc: '闪卡按 SM-2 算法调度，在遗忘之前安排再次复习。' },
   { num: '05', title: '即写即存', desc: '笔记、课程与行程改动即存，登录后多设备同步。' },
   { num: '06', title: '双端细节', desc: '深浅双主题、云端同步、手机平板电脑三端适配。' },
+  { num: '07', title: '消息提醒', desc: '任务达成、闪卡到期自动生成提醒，官方通知即时广播。' },
+  { num: '08', title: '履历沉淀', desc: 'STAR 素材库 + 极简简历模板，投递进度一目了然。' },
+  { num: '09', title: '成长轨迹', desc: '用数据见证积累。热力图呈现专注色彩，活跃天数与成就徽章记录每一次深海下潜。' },
 ]
 
 const fadeUp = (delay = 0) => ({
@@ -191,8 +235,8 @@ function Home() {
         </motion.h1>
 
         <motion.p className="hero-sub" {...fadeUp(0.16)}>
-          目标管理、番茄时钟、课程表、行程表、闪卡与笔记速记组成的瑞士现代主义工作空间。纸感底色、利落网格、橙红点缀
-          —— 从规划、执行到复习沉淀，把每一天沉入深海。
+          目标管理、番茄时钟、课程表、行程表、闪卡、笔记与履历库，外加消息中心与个人统计
+          —— 从规划、执行到复习沉淀，把一整天的安排都装进深海工作区。
         </motion.p>
 
         <motion.div className="hero-actions" {...fadeUp(0.24)}>

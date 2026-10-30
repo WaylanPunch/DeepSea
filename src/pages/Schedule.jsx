@@ -546,6 +546,7 @@ function CellPickerModal({ courses, currentId, onPick, onClear, onClose }) {
 
 function Schedule() {
   const [data, setData] = useState(defaultData)
+  const [loaded, setLoaded] = useState(false)
   const [modal, setModal] = useState(null) // 'settings' | 'library' | { day, period }
   const [now, setNow] = useState(() => new Date())
 
@@ -557,15 +558,21 @@ function Schedule() {
   // 挂载时从服务端拉取课表（未登录则用默认空数据）
   useEffect(() => {
     let cancelled = false
-    loadJSON(SCHEDULE_KEY, null).then((raw) => {
-      if (!cancelled) setData(raw ? normalize(raw) : defaultData())
-    })
+    loadJSON(SCHEDULE_KEY, null)
+      .then((raw) => {
+        if (cancelled) return
+        setData(raw ? normalize(raw) : defaultData())
+        setLoaded(true)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
   }, [])
 
   const commit = (next) => {
+    // 拉取完成前不提交：此时 data 还是默认空课表，写入会覆盖服务端已有数据
+    if (!loaded) return
     setData(next)
     saveJSON(SCHEDULE_KEY, next)
   }

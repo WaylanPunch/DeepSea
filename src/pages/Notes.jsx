@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
 import { authStore } from '../lib/auth.js'
+import { useToast } from '../components/Toast.jsx'
 
 /* ================= 常量与工具 ================= */
 
@@ -227,6 +228,7 @@ function NotePreview({ note, onCancel, onEdit }) {
 /* ================= 笔记编辑器（Cherry Markdown，basic 配置） ================= */
 
 function NoteEditor({ note, onCancel, onSave }) {
+  const toast = useToast()
   const [title, setTitle] = useState(note?.title ?? '')
   const [content, setContent] = useState(note?.content ?? '')
   const [tags, setTags] = useState(note?.tags ?? [])
@@ -271,8 +273,16 @@ function NoteEditor({ note, onCancel, onSave }) {
 
   const submit = (e) => {
     e.preventDefault()
-    if (!title.trim()) return setError('请填写笔记标题')
-    if (!content.trim() && !tags.length) return setError('笔记内容不能为空')
+    if (!title.trim()) {
+      setError('请填写笔记标题')
+      toast.error('请填写笔记标题')
+      return
+    }
+    if (!content.trim() && !tags.length) {
+      setError('笔记内容不能为空')
+      toast.error('笔记内容不能为空')
+      return
+    }
     onSave({
       ...note,
       title: title.trim(),
@@ -464,6 +474,7 @@ function NotePager({ page, totalPages, onChange }) {
 }
 
 function Notes() {
+  const toast = useToast()
   const [store, setStore] = useState(emptyStore)
   const [loaded, setLoaded] = useState(false)
   const [query, setQuery] = useState('')
@@ -476,11 +487,13 @@ function Notes() {
 
   useEffect(() => {
     let cancelled = false
-    loadJSON(NOTES_KEY, emptyStore()).then((v) => {
-      if (cancelled) return
-      setStore(normalizeStore(v))
-      setLoaded(true)
-    })
+    loadJSON(NOTES_KEY, emptyStore())
+      .then((v) => {
+        if (cancelled) return
+        setStore(normalizeStore(v))
+        setLoaded(true)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
@@ -573,6 +586,7 @@ function Notes() {
     }))
     if (isNew) logActivity('note_add', note.title)
     setEditing(null)
+    toast.success(isNew ? '笔记已创建' : '笔记已保存')
   }
 
   const removeNote = (id) => {

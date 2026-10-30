@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSave, loadJSON, saveJSON } from '../lib/data.js'
 import { authStore } from '../lib/auth.js'
 
@@ -94,12 +94,11 @@ const TEMPLATES = [
   },
   {
     id: 'datecol',
-    label: '日期列',
-    layout: 'sidebar-left',
-    head: 'classic',
-    title: 'mono',
-    main: ['summary', 'projects', 'education'],
-    side: ['contact', 'skills'],
+    label: '框线档案',
+    layout: 'single',
+    head: 'dossier',
+    title: 'badge',
+    main: ['education', 'projects', 'skills', 'summary'],
     dated: true,
   },
 ]
@@ -131,6 +130,7 @@ const EMPTY_PROFILE = {
   email: '',
   city: '',
   site: '',
+  photo: '',
 }
 
 const uid = () =>
@@ -173,6 +173,8 @@ function normalizeProfile(p) {
   const base = { ...EMPTY_PROFILE }
   if (p && typeof p === 'object') {
     for (const key of Object.keys(base)) base[key] = asText(p[key])
+    // 照片只接受 data URL，防止脏数据进入预览与打印
+    if (!/^data:image\//.test(base.photo)) base.photo = ''
   }
   return base
 }
@@ -514,6 +516,283 @@ function ApplicationModal({ onSave, onClose }) {
   )
 }
 
+/* ================= 证件照 ================= */
+
+/** 证件照限制：源文件 ≤ 5 MB，最短边 ≥ 200px，裁剪为 1:1，输出 ≤ 100 KB */
+const PHOTO_ACCEPT = 'image/png,image/jpeg,image/webp'
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024
+const PHOTO_MIN_SIDE = 200
+const PHOTO_OUT_SIZE = 400
+const PHOTO_MAX_OUT_BYTES = 100 * 1024
+const PHOTO_VIEW = 240
+
+/** data URL 的实际字节数（base64 解码后的长度） */
+function dataUrlBytes(url) {
+  const comma = url.indexOf(',')
+  if (comma < 0) return 0
+  return Math.ceil(((url.length - comma - 1) * 3) / 4)
+}
+
+/** 读取图片文件并校验最小尺寸，返回裁剪所需的 data URL */
+function readPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('图片读取失败'))
+    reader.onload = () => {
+      const img = new Image()
+      img.onerror = () => reject(new Error('图片解析失败'))
+      img.onload = () => {
+        if (img.width < PHOTO_MIN_SIDE || img.height < PHOTO_MIN_SIDE) {
+          reject(new Error(`图片尺寸过小，至少 ${PHOTO_MIN_SIDE}×${PHOTO_MIN_SIDE} 像素`))
+          return
+        }
+        resolve(reader.result)
+      }
+      img.src = reader.result
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+/** 将画布编码为 JPEG，按质量与边长逐级下压直到 ≤ 100 KB */
+function encodePhoto(canvas) {
+  let cur = canvas
+  for (const side of [PHOTO_OUT_SIZE, 320, 280, 240]) {
+    if (cur.width !== side) {
+      const next = document.createElement('canvas')
+      next.width = side
+      next.height = side
+      next.getContext('2d').drawImage(cur, 0, 0, side, side)
+      cur = next
+    }
+    for (const quality of [0.9, 0.82, 0.74, 0.66, 0.58, 0.5]) {
+      const url = cur.toDataURL('image/jpeg', quality)
+      if (dataUrlBytes(url) <= PHOTO_MAX_OUT_BYTES) return url
+    }
+  }
+  return cur.toDataURL('image/jpeg', 0.5)
+}
+
+/** 按当前取景框导出 1:1 正方形 JPEG */
+function cropPhoto(img, scale, offset) {
+  const side = PHOTO_VIEW / scale
+  const canvas = document.createElement('canvas')
+  canvas.width = PHOTO_OUT_SIZE
+  canvas.height = PHOTO_OUT_SIZE
+  canvas
+    .getContext('2d')
+    .drawImage(img, -offset.x / scale, -offset.y / scale, side, side, 0, 0, PHOTO_OUT_SIZE, PHOTO_OUT_SIZE)
+  return encodePhoto(canvas)
+}
+
+/** 裁剪弹窗：拖动取景，滑块缩放，输出固定 1:1 */
+function PhotoCropModal({ src, onDone, onClose }) {
+  const [size, setSize] = useState(null)
+  const [zoom, setZoom] = useState(1)
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const imgRef = useRef(null)
+  const dragRef = useRef(null)
+
+  const baseScale = size ? Math.max(PHOTO_VIEW / size.w, PHOTO_VIEW / size.h) : 1
+  const scale = baseScale * zoom
+  const dw = size ? size.w * scale : 0
+  const dh = size ? size.h * scale : 0
+
+  const clampOffset = (x, y, w, h) => ({
+    x: Math.min(0, Math.max(PHOTO_VIEW - w, x)),
+    y: Math.min(0, Math.max(PHOTO_VIEW - h, y)),
+  })
+
+  const handleLoad = (e) => {
+    const w = e.currentTarget.naturalWidth
+    const h = e.currentTarget.naturalHeight
+    const s = Math.max(PHOTO_VIEW / w, PHOTO_VIEW / h)
+    setSize({ w, h })
+    setOffset({ x: (PHOTO_VIEW - w * s) / 2, y: (PHOTO_VIEW - h * s) / 2 })
+  }
+
+  const changeZoom = (next) => {
+    if (!size) return
+    const z = Math.min(3, Math.max(1, next))
+    const nextScale = baseScale * z
+    // 以视口中心为锚点缩放，避免图片跳动
+    const cx = (PHOTO_VIEW / 2 - offset.x) / scale
+    const cy = (PHOTO_VIEW / 2 - offset.y) / scale
+    setZoom(z)
+    setOffset(
+      clampOffset(
+        PHOTO_VIEW / 2 - cx * nextScale,
+        PHOTO_VIEW / 2 - cy * nextScale,
+        size.w * nextScale,
+        size.h * nextScale,
+      ),
+    )
+  }
+
+  const handlePointerDown = (e) => {
+    if (!size) return
+    dragRef.current = { px: e.clientX, py: e.clientY, ox: offset.x, oy: offset.y }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // 合成事件没有真实指针，忽略捕获失败
+    }
+  }
+
+  const handlePointerMove = (e) => {
+    const d = dragRef.current
+    if (!d) return
+    setOffset(clampOffset(d.ox + e.clientX - d.px, d.oy + e.clientY - d.py, dw, dh))
+  }
+
+  const handlePointerEnd = (e) => {
+    dragRef.current = null
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+  }
+
+  const handleConfirm = () => {
+    if (!size || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      onDone(cropPhoto(imgRef.current, scale, offset))
+    } catch (err) {
+      setError(err.message || '裁剪失败，请换一张图片重试')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title="裁剪证件照" onClose={onClose}>
+      <div className="rs-crop">
+        <div
+          className={`rs-crop-stage${size ? '' : ' loading'}`}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+        >
+          <img
+            ref={imgRef}
+            src={src}
+            alt="待裁剪证件照"
+            draggable={false}
+            onLoad={handleLoad}
+            style={
+              size
+                ? { width: `${dw}px`, height: `${dh}px`, left: `${offset.x}px`, top: `${offset.y}px` }
+                : { visibility: 'hidden' }
+            }
+          />
+          <span className="rs-crop-frame" aria-hidden="true" />
+        </div>
+        <label className="rs-crop-zoom">
+          <span>缩放</span>
+          <input
+            type="range"
+            min="1"
+            max="3"
+            step="0.01"
+            value={zoom}
+            disabled={!size}
+            onChange={(e) => changeZoom(Number(e.target.value))}
+          />
+        </label>
+        <p className="rs-photo-hint">拖动图片调整取景框，裁剪为 1:1 正方形，输出不超过 100 KB。</p>
+        {error && <p className="rs-photo-error">{error}</p>}
+        <div className="rs-crop-actions">
+          <button className="cl-btn" type="button" onClick={onClose}>
+            取消
+          </button>
+          <button className="cl-btn" type="button" disabled={busy || !size} onClick={handleConfirm}>
+            {busy ? '处理中…' : '确认裁剪'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+function PhotoField({ photo, onChange }) {
+  const fileRef = useRef(null)
+  const [cropSrc, setCropSrc] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const handleFile = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!/^image\/(png|jpe?g|webp)$/.test(file.type)) {
+      setError('仅支持 JPG / PNG / WebP 图片')
+      return
+    }
+    if (file.size > PHOTO_MAX_BYTES) {
+      setError('图片需小于 5 MB')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      setCropSrc(await readPhoto(file))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rs-photo-field">
+      <div className={`rs-photo-box${photo ? '' : ' rs-photo-box--empty'}`}>
+        {photo ? <img src={photo} alt="证件照预览" /> : <span>证件照</span>}
+      </div>
+      <div className="rs-photo-ops">
+        <div className="rs-photo-btns">
+          <button
+            className="cl-btn"
+            type="button"
+            disabled={busy}
+            onClick={() => fileRef.current?.click()}
+          >
+            {busy ? '处理中…' : photo ? '更换照片' : '上传照片'}
+          </button>
+          {photo && (
+            <button className="cl-btn" type="button" onClick={() => onChange('')}>
+              移除
+            </button>
+          )}
+        </div>
+        <p className="rs-photo-hint">
+          JPG / PNG / WebP，≤ 5 MB，裁剪为 1:1 正方形，输出 ≤ 100 KB
+        </p>
+        {error && <p className="rs-photo-error">{error}</p>}
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept={PHOTO_ACCEPT}
+        hidden
+        onChange={handleFile}
+      />
+      {cropSrc && (
+        <PhotoCropModal
+          src={cropSrc}
+          onClose={() => setCropSrc('')}
+          onDone={(url) => {
+            onChange(url)
+            setCropSrc('')
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
 /* ================= A4 预览 ================= */
 
 function splitSkills(raw) {
@@ -537,7 +816,7 @@ function PaperSection({ title, variant, num, children }) {
     <section className={`rs-paper-section rs-paper-title--${variant}`}>
       <h3>
         {variant === 'number' && num && <span className="rs-paper-title-num">{num}</span>}
-        {title}
+        {variant === 'badge' ? <span className="rs-paper-title-badge">{title}</span> : title}
       </h3>
       {children}
     </section>
@@ -629,12 +908,24 @@ function ResumePaper({ profile, resume, materials }) {
   const tpl = TEMPLATES.find((t) => t.id === resume.template) ?? TEMPLATES[0]
   const name = profile.name.trim() || '你的姓名'
   const role = profile.role.trim()
+  const photo = profile.photo
+  const photoImg = photo ? (
+    <img className="rs-paper-photo" src={photo} alt="证件照" />
+  ) : null
   const contacts = [profile.phone, profile.email, profile.city, profile.site]
     .map((v) => v.trim())
     .filter(Boolean)
   const skills = splitSkills(resume.skills)
   const summary = resume.summary.trim()
   const education = resume.education.trim()
+
+  const facts = [
+    ['求职意向', role],
+    ['联系电话', profile.phone.trim()],
+    ['电子邮箱', profile.email.trim()],
+    ['所在城市', profile.city.trim()],
+    ['个人主页', profile.site.trim()],
+  ].filter(([, v]) => v)
 
   const available = {
     summary: Boolean(summary),
@@ -713,9 +1004,6 @@ function ResumePaper({ profile, resume, materials }) {
 
   const brand = (
     <div className="rs-paper-brand" key="brand">
-      <span className="rs-paper-monogram" aria-hidden="true">
-        {name.slice(0, 1)}
-      </span>
       <span className="rs-paper-brand-name">{name}</span>
       {role && <span className="rs-paper-brand-role">{role}</span>}
     </div>
@@ -727,12 +1015,15 @@ function ResumePaper({ profile, resume, materials }) {
     if (tpl.head === 'split') {
       return (
         <header className="rs-paper-head rs-paper-head--split">
-          <div className="rs-paper-headline">
-            <h2 className="rs-paper-name">{name}</h2>
-            {role && <span className="rs-paper-rule" aria-hidden="true" />}
-            {role && <p className="rs-paper-role">{role}</p>}
+          <div className="rs-paper-head-main">
+            <div className="rs-paper-headline">
+              <h2 className="rs-paper-name">{name}</h2>
+              {role && <span className="rs-paper-rule" aria-hidden="true" />}
+              {role && <p className="rs-paper-role">{role}</p>}
+            </div>
+            <PaperContact contacts={contacts} variant="cols" />
           </div>
-          <PaperContact contacts={contacts} variant="cols" />
+          {photoImg}
         </header>
       )
     }
@@ -740,11 +1031,12 @@ function ResumePaper({ profile, resume, materials }) {
     if (tpl.head === 'banner') {
       return (
         <header className="rs-paper-head rs-paper-head--banner">
+          {photoImg}
           <div>
             <h2 className="rs-paper-name">{name}</h2>
             {role && <p className="rs-paper-role">{role}</p>}
           </div>
-          <PaperContact contacts={contacts} variant="stack" />
+          <PaperContact contacts={contacts} variant="stack" />          
         </header>
       )
     }
@@ -753,11 +1045,14 @@ function ResumePaper({ profile, resume, materials }) {
       return (
         <header className="rs-paper-head rs-paper-head--diagonal">
           <div className="rs-paper-diag-left">
-            <h2 className="rs-paper-name">{name}</h2>
-            {role && <p className="rs-paper-role">{role}</p>}
+            {photoImg}
+            <div>
+              <h2 className="rs-paper-name">{name}</h2>
+              {role && <p className="rs-paper-role">{role}</p>}
+            </div>
           </div>
           <div className="rs-paper-diag-right">
-            <PaperContact contacts={contacts} variant="stack" />
+            <PaperContact contacts={contacts} variant="stack" />            
           </div>
         </header>
       )
@@ -766,9 +1061,14 @@ function ResumePaper({ profile, resume, materials }) {
     if (tpl.head === 'framed') {
       return (
         <header className="rs-paper-head rs-paper-head--framed">
-          <h2 className="rs-paper-name">{name}</h2>
-          <span className="rs-paper-flourish" aria-hidden="true" />
-          {role && <p className="rs-paper-role">{role}</p>}
+          <div>
+            {photoImg}
+            <div>
+              <h2 className="rs-paper-name">{name}</h2>
+              <span className="rs-paper-flourish" aria-hidden="true" />
+              {role && <p className="rs-paper-role">{role}</p>}
+            </div>
+          </div>
           <PaperContact contacts={contacts} variant="inline" />
         </header>
       )
@@ -777,11 +1077,29 @@ function ResumePaper({ profile, resume, materials }) {
     if (tpl.head === 'band') {
       return (
         <header className="rs-paper-head rs-paper-head--band">
+          {photoImg}
           <div>
             <h2 className="rs-paper-name">{name}</h2>
             {role && <p className="rs-paper-role">{role}</p>}
           </div>
-          <PaperContact contacts={contacts} variant="inline" />
+          <PaperContact contacts={contacts} variant="inline" />          
+        </header>
+      )
+    }
+
+    if (tpl.head === 'dossier') {
+      return (
+        <header className="rs-paper-head rs-paper-head--dossier">
+          {photoImg}
+          <h2 className="rs-paper-name">{name}</h2>
+          <dl className="rs-paper-facts">
+            {facts.map(([label, value]) => (
+              <div className="rs-paper-fact" key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>          
         </header>
       )
     }
@@ -803,6 +1121,7 @@ function ResumePaper({ profile, resume, materials }) {
   if (tpl.layout !== 'single') {
     const aside = (
       <aside className={`rs-paper-side${tpl.tone === 'dark' ? ' rs-paper-side--dark' : ''}`}>
+        {photoImg && <div className="rs-paper-photo-side">{photoImg}</div>}
         {(tpl.head === 'monogram' || tpl.head === 'deep') && brand}
         {sideBlocks}
       </aside>
@@ -828,6 +1147,20 @@ function ResumePaper({ profile, resume, materials }) {
         <div className="rs-paper-frame">
           {renderHead()}
           {mainSections}
+        </div>
+      </article>
+    )
+  }
+
+  if (tpl.head === 'dossier') {
+    return (
+      <article className={articleClass}>
+        <div className="rs-paper-dossier">
+          <p className="rs-paper-dossier-banner">个人简历</p>
+          <div className="rs-paper-dossier-body">
+            {renderHead()}
+            {mainSections}
+          </div>
         </div>
       </article>
     )
@@ -872,11 +1205,13 @@ function Resume() {
 
   useEffect(() => {
     let cancelled = false
-    loadJSON(RESUME_KEY, emptyStore()).then((v) => {
-      if (cancelled) return
-      setStore(normalizeStore(v))
-      setLoaded(true)
-    })
+    loadJSON(RESUME_KEY, emptyStore())
+      .then((v) => {
+        if (cancelled) return
+        setStore(normalizeStore(v))
+        setLoaded(true)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
@@ -1252,6 +1587,10 @@ function Resume() {
 
             <div className="rs-block">
               <p className="rs-block-title">基本信息</p>
+              <PhotoField
+                photo={draft.profile.photo}
+                onChange={(v) => setDraftProfileField('photo', v)}
+              />
               <div className="rs-formgrid">
                 <Field label="姓名">
                   <input

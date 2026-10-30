@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { loadJSON, saveJSON } from '../lib/data.js'
 import { logActivity } from '../lib/activity.js'
 import { authStore } from '../lib/auth.js'
+import { useToast } from '../components/Toast.jsx'
 
 /* ================= 常量与工具 ================= */
 
@@ -100,6 +101,7 @@ const typeTag = (type) => CARD_TYPES.find((t) => t.key === type)?.tag ?? type
 /* ================= 复习会话 ================= */
 
 function ReviewSession({ deck, cards, onGrade, onExit, queueIds = null, embedded = false }) {
+  const toast = useToast()
   // 队列在进入会话时固定；「忘了」的卡片会重新排到队尾
   // queueIds 由调用方指定（如单卡复习弹窗只复习一张卡），否则取全部到期卡
   const [queue, setQueue] = useState(
@@ -160,8 +162,11 @@ function ReviewSession({ deck, cards, onGrade, onExit, queueIds = null, embedded
     e.preventDefault()
     if (!card || spellState !== 'typing' || !spell.trim()) return
     const target = (card.word[0] + spell).toLowerCase()
-    setSpellState(target === card.word.toLowerCase() ? 'ok' : 'bad')
+    const ok = target === card.word.toLowerCase()
+    setSpellState(ok ? 'ok' : 'bad')
     setRevealed(true)
+    if (ok) toast.success('拼写正确')
+    else toast.error(`拼写有误，正确拼写是 ${card.word}`)
   }
 
   const revealSpell = () => {
@@ -498,6 +503,7 @@ function ReviewSession({ deck, cards, onGrade, onExit, queueIds = null, embedded
 const EMPTY_OPTION = { key: 'A', text: '' }
 
 function CardModal({ deck, card, onClose, onSubmit }) {
+  const toast = useToast()
   const [type, setType] = useState(card?.type ?? 'flash')
   const [f, setF] = useState(() => ({
     q: card?.q ?? '',
@@ -528,7 +534,10 @@ function CardModal({ deck, card, onClose, onSubmit }) {
 
   const submit = (e) => {
     e.preventDefault()
-    if (!valid) return
+    if (!valid) {
+      toast.error('请完整填写卡片内容')
+      return
+    }
     const base = card
       ? { ...card, type }
       : {
@@ -748,6 +757,7 @@ function CardModal({ deck, card, onClose, onSubmit }) {
 /* ================= 页面 ================= */
 
 function Flashcards() {
+  const toast = useToast()
   const [store, setStore] = useState(emptyStore)
   const [loaded, setLoaded] = useState(false)
   const [deckText, setDeckText] = useState('')
@@ -760,11 +770,13 @@ function Flashcards() {
   // 挂载时从服务端拉取（未登录则为空）
   useEffect(() => {
     let cancelled = false
-    loadJSON(CARDS_KEY, emptyStore()).then((v) => {
-      if (cancelled) return
-      setStore(normalizeStore(v))
-      setLoaded(true)
-    })
+    loadJSON(CARDS_KEY, emptyStore())
+      .then((v) => {
+        if (cancelled) return
+        setStore(normalizeStore(v))
+        setLoaded(true)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
@@ -791,12 +803,16 @@ function Flashcards() {
   const addDeck = (e) => {
     e.preventDefault()
     const name = deckText.trim()
-    if (!name) return
+    if (!name) {
+      toast.error('请先填写卡组名称')
+      return
+    }
     setStore((s) => ({
       ...s,
       decks: [...s.decks, { id: uid(), name, createdAt: Date.now() }],
     }))
     setDeckText('')
+    toast.success('卡组已创建')
   }
 
   const removeDeck = (deckId) => {
@@ -811,13 +827,15 @@ function Flashcards() {
   }
 
   const upsertCard = (card) => {
+    const exists = store.cards.some((c) => c.id === card.id)
     setStore((s) => ({
       ...s,
-      cards: s.cards.some((c) => c.id === card.id)
+      cards: exists
         ? s.cards.map((c) => (c.id === card.id ? card : c))
         : [...s.cards, card],
     }))
     setModal(null)
+    toast.success(exists ? '卡片已更新' : '卡片已添加')
   }
 
   const gradeCard = (cardId, q) => {

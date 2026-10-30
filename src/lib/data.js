@@ -3,6 +3,7 @@
  *
  * - 已登录：读写均走 /api/data（GET 全量 / PUT 单键）。
  * - 未登录：读取返回传入的 fallback，写入静默跳过（游客不持久化）。
+ * - 拉取失败：读取抛错、页面保持未水合，写入跳过，避免用初始空值覆盖服务端数据。
  *
  * 模块内置一次全量拉取缓存，避免同一页面会话内重复请求；
  * 登录/登出均会整页刷新，缓存天然按会话隔离，不会跨账号串号。
@@ -49,9 +50,11 @@ async function fetchAll() {
       const { data = {} } = await api('/api/data')
       cache = data
       return data
-    } catch {
-      cache = {}
-      return {}
+    } catch (err) {
+      // 拉取失败绝不能缓存空对象：否则整轮会话都会读到空数据，
+      // 页面再回写时会清空服务端的真实数据。清掉 Promise 让下次可重试。
+      cachePromise = null
+      throw err
     }
   })()
   return cachePromise
@@ -94,7 +97,9 @@ const saveTimers = new Map()
 /** 保存单个数据键的原始字符串；未登录静默跳过 */
 export function saveRaw(key, value) {
   if (!authStore.isLoggedIn()) return
-  if (cache) cache[key] = value
+  // 首次全量拉取成功前不写库：此时页面持有的是初始空值，写入会覆盖服务端已有数据
+  if (!cache) return
+  cache[key] = value
   const old = saveTimers.get(key)
   if (old) clearTimeout(old)
   saveTimers.set(

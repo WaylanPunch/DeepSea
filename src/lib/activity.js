@@ -35,15 +35,21 @@ export async function loadActivityAsync() {
   if (loaded) return list
   if (loadPromise) return loadPromise
   loadPromise = (async () => {
-    const raw = await loadRaw(ACTIVITY_KEY, '[]')
     try {
-      const parsed = JSON.parse(raw)
-      list = Array.isArray(parsed) ? parsed : []
-    } catch {
-      list = []
+      const raw = await loadRaw(ACTIVITY_KEY, '[]')
+      try {
+        const parsed = JSON.parse(raw)
+        list = Array.isArray(parsed) ? parsed : []
+      } catch {
+        list = []
+      }
+      loaded = true
+      return list
+    } catch (err) {
+      // 拉取失败时重置 Promise，避免后续记录被永久卡住
+      loadPromise = null
+      throw err
     }
-    loaded = true
-    return list
   })()
   return loadPromise
 }

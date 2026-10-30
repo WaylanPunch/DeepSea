@@ -11,6 +11,8 @@ import Login from './pages/Login.jsx'
 import Flashcards from './pages/Flashcards.jsx'
 import Notes from './pages/Notes.jsx'
 import Resume from './pages/Resume.jsx'
+import Message from './pages/Message.jsx'
+import TicketDetail from './pages/TicketDetail.jsx'
 import DocPage from './pages/DocPage.jsx'
 import UpdateLog from './pages/UpdateLog.jsx'
 import FeedbackPage from './pages/FeedbackPage.jsx'
@@ -85,6 +87,54 @@ function App() {
     }
   }, [])
 
+  /* 每日首次打开：检查今日到期闪卡数量，若有则生成一条系统消息 */
+  useEffect(() => {
+    if (!ready) return
+    const today = new Date().toISOString().slice(0, 10)
+    const flagKey = 'deepsea.cards.due-checked'
+    if (sessionStorage.getItem(flagKey) === today) return
+    sessionStorage.setItem(flagKey, today)
+
+    let cancelled = false
+    ;(async () => {
+      try {
+        const { loadJSON } = await import('./lib/data.js')
+        const { createMessage } = await import('./lib/message.js')
+        const store = await loadJSON('deepsea.cards.v1', null)
+        if (!store || !Array.isArray(store.cards)) return
+        const now = Date.now()
+        const due = store.cards.filter((c) => (c.due ?? 0) <= now).length
+        if (due > 0 && !cancelled) {
+          await createMessage({
+            title: `📚 今日有 ${due} 张闪卡等待复习`,
+            content: '快去巩固记忆吧！坚持复习才能让记忆更牢固。',
+            type: 'system',
+          })
+        }
+      } catch {
+        /* 闪卡消息非核心，失败静默 */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [ready])
+
+  /* 启动时拉取消息未读数（导航栏红点），仅登录后才请求 */
+  useEffect(() => {
+    if (!ready) return
+    ;(async () => {
+      const { authStore } = await import('./lib/auth.js')
+      if (!authStore.isLoggedIn()) return
+      try {
+        const { fetchMessages } = await import('./lib/message.js')
+        await fetchMessages({ limit: 1 })
+      } catch {
+        /* 静默 */
+      }
+    })()
+  }, [ready])
+
   useEffect(() => {
     if (theme === 'dark') {
       document.documentElement.setAttribute('data-theme', 'dark')
@@ -130,6 +180,8 @@ function App() {
       '#/flashcards': '深海工作区 — 闪卡',
       '#/notes': '深海工作区 — 笔记速记',
       '#/resume': '深海工作区 — 履历库',
+      '#/message': '深海工作区 — 消息中心',
+      '#/ticket': '深海工作区 — 工单详情',
       '#/profile': '深海工作区 — 个人中心',
       '#/login': '深海工作区 — 登录',
       '#/help-center': '深海工作区 — 帮助中心',
@@ -156,6 +208,8 @@ function App() {
   const isFlashcards = route === '#/flashcards'
   const isNotes = route === '#/notes'
   const isResume = route === '#/resume'
+  const isMessage = route.startsWith('#/message')
+  const isTicket = route.startsWith('#/ticket')
   const isProfile = route === '#/profile'
   const isLogin = route === '#/login'
   const docKey = DOC_ROUTES[route]
@@ -193,6 +247,10 @@ function App() {
         <Notes />
       ) : isResume ? (
         <Resume />
+      ) : isMessage ? (
+        <Message />
+      ) : isTicket ? (
+        <TicketDetail />
       ) : isProfile ? (
         <Profile />
       ) : isLogin ? (
