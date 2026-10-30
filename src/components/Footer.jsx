@@ -1,3 +1,5 @@
+import Logo from './Logo';
+
 /* 产品入口：站内真实路由 */
 const PRODUCT_LINKS = [
   { hash: '#/goals', label: '目标与任务' },
@@ -31,15 +33,13 @@ function Footer() {
         <div className="footer-top">
           <div className="footer-brand-col">
             <span className="footer-brand">
-              <span className="brand-mark" aria-hidden="true" />
+              {/* <span className="brand-mark" aria-hidden="true" /> */}
+              <Logo size={24} />
               深海工作区
             </span>
-            <p className="footer-tag">
-              把喧嚣留在水面，把专注沉入深海。
-              从目标规划到知识沉淀，为你打造一个无干扰、极简硬核的个人效率闭环。
-              从目标拆解、番茄专注，到闪卡记忆与履历输出，一个纯粹、完整的个人生产力系统。
-              涵盖规划、执行与沉淀的全链路工作空间。
-            </p>
+            <p class="footer-tag">把喧嚣留在水面，把专注沉入深海。</p>
+            <p class="footer-tag">涵盖规划、执行与沉淀的全链路工作空间。</p>
+            <p class="footer-tag">从目标规划到知识沉淀，为你打造一个无干扰、极简硬核的个人效率闭环。</p>
           </div>
 
           <nav className="footer-col" aria-label="产品">

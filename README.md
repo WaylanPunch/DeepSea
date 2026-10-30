@@ -131,31 +131,31 @@ npm run dev
 
 ### 后台启动细节
 
-| 项目 | 说明 |
-| --- | --- |
-| 启动命令 | `npm run server`（即 `node --disable-warning=ExperimentalWarning server/index.js`） |
-| 默认端口 | `3001`，被占用时用 `$env:PORT=3002; npm run server`（PowerShell）或 `PORT=3002 npm run server`（bash）覆盖 |
-| 数据库文件 | `server/data/deepsea.db`，首次启动自动创建目录与表结构，无需手动初始化 |
-| 静态托管 | 检测到 `dist/index.html` 时自动托管前端并做 SPA 回退；未构建时根路径返回接口信息提示 |
-| 会话清理 | 启动时清理一次过期 token，之后每 6 小时自动清理 |
-| 数据投影 | 启动时把 `app_data` 中已存在的 JSON 一次性回填到结构化表 |
-| 健康检查 | 浏览器访问 `http://localhost:3001/` 返回站点页面；未构建 dist 时返回 `deepsea-workspace-api` 信息 |
+| 项目       | 说明                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| 启动命令   | `npm run server`（即 `node --disable-warning=ExperimentalWarning server/index.js`）                          |
+| 默认端口   | `3001`，被占用时用 `$env:PORT=3002; npm run server`（PowerShell）或 `PORT=3002 npm run server`（bash）覆盖 |
+| 数据库文件 | `server/data/deepsea.db`，首次启动自动创建目录与表结构，无需手动初始化                                         |
+| 静态托管   | 检测到 `dist/index.html` 时自动托管前端并做 SPA 回退；未构建时根路径返回接口信息提示                           |
+| 会话清理   | 启动时清理一次过期 token，之后每 6 小时自动清理                                                                  |
+| 数据投影   | 启动时把 `app_data` 中已存在的 JSON 一次性回填到结构化表                                                       |
+| 健康检查   | 浏览器访问 `http://localhost:3001/` 返回站点页面；未构建 dist 时返回 `deepsea-workspace-api` 信息            |
 
 后台对外提供的接口：
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| `POST` | `/api/register` | 注册（账户名必填，邮箱可选） |
-| `POST` | `/api/login` | 登录，返回 Bearer token |
-| `POST` | `/api/logout` | 退出登录，作废当前 token |
-| `POST` | `/api/reset-password` | 凭账户名 + 绑定邮箱重置密码 |
-| `GET` | `/api/me` | 读取当前账户资料 |
-| `PATCH` | `/api/me` | 修改昵称 / 头像 / 邮箱 / 密码 |
-| `GET` | `/api/data` | 全量拉取当前用户的业务数据 |
-| `PUT` | `/api/data` | 按数据键写入业务数据 |
-| `DELETE` | `/api/data` | 清除当前用户全部业务数据 |
-| `POST` | `/api/feedback` | 提交意见反馈 |
-| `POST` | `/api/contact` | 提交联系我们表单 |
+| 方法       | 路径                    | 用途                          |
+| ---------- | ----------------------- | ----------------------------- |
+| `POST`   | `/api/register`       | 注册（账户名必填，邮箱可选）  |
+| `POST`   | `/api/login`          | 登录，返回 Bearer token       |
+| `POST`   | `/api/logout`         | 退出登录，作废当前 token      |
+| `POST`   | `/api/reset-password` | 凭账户名 + 绑定邮箱重置密码   |
+| `GET`    | `/api/me`             | 读取当前账户资料              |
+| `PATCH`  | `/api/me`             | 修改昵称 / 头像 / 邮箱 / 密码 |
+| `GET`    | `/api/data`           | 全量拉取当前用户的业务数据    |
+| `PUT`    | `/api/data`           | 按数据键写入业务数据          |
+| `DELETE` | `/api/data`           | 清除当前用户全部业务数据      |
+| `POST`   | `/api/feedback`       | 提交意见反馈                  |
+| `POST`   | `/api/contact`        | 提交联系我们表单              |
 
 ### 其他命令
 

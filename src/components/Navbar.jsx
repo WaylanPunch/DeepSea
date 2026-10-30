@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { authStore, logout } from '../lib/auth.js'
 import { messageStore } from '../lib/message.js'
+import Logo from './Logo';
 
 const NAV_ITEMS = [
   { hash: '#/', label: '首页' },
@@ -99,7 +100,7 @@ function Navbar({
       <div className={`nav-wrap${hidden ? ' hidden' : ''}`}>
         <header className="navbar">
           <a className="nav-brand" href="#/">
-            <span className="brand-mark" />
+            <Logo size={24} />
             <span>深海工作区</span>
           </a>
 
