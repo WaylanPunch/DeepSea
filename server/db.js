@@ -9,9 +9,16 @@ import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const DATA_DIR = join(__dirname, 'data')
-const DB_PATH = join(DATA_DIR, 'deepsea.db')
+// const DATA_DIR = join(__dirname, 'data')
+// const DB_PATH = join(DATA_DIR, 'deepsea.db')
 
+// 优先读取环境变量 DB_PATH（以后挂载磁盘时用），没有则回退到当前目录的 data 文件夹
+const DB_PATH = process.env.DB_PATH || join(__dirname, 'data', 'deepsea.db')
+
+// 自动从 DB_PATH 中解析出所在的文件夹路径
+const DATA_DIR = dirname(DB_PATH)
+
+// 确保该文件夹存在
 mkdirSync(DATA_DIR, { recursive: true })
 
 export const db = new DatabaseSync(DB_PATH)
