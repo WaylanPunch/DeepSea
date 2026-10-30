@@ -12,7 +12,6 @@
     "start": "npm run build && npm run server"
   },
   "dependencies": {
-    "@rolldown/binding-win32-x64-msvc": "^1.2.14",
     "motion": "^14.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
