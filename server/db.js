@@ -441,8 +441,8 @@ try {
 
 export const stmts = {
   insertUser: db.prepare(
-    `INSERT INTO users (username, email, password_hash, salt, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO users (username, email, password_hash, salt, created_at, role)
+     VALUES (?, ?, ?, ?, ?, ?)`,
   ),
   // 按用户名或邮箱查找账户（登录入口两者皆可）
   findByAccount: db.prepare(

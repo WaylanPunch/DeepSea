@@ -116,7 +116,11 @@ async function handleRegister(req, res) {
   }
 
   const { salt, hash } = hashPassword(password)
-  const info = stmts.insertUser.run(username, email || null, hash, salt, Date.now())
+  // 数据库中尚无管理员 → 注册的第一个用户自动提升为 admin（便于全新部署后直接管理后台）
+  const adminCount = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get().n
+  const isFirstAdmin = adminCount === 0
+  const role = isFirstAdmin ? 'admin' : 'user'
+  const info = stmts.insertUser.run(username, email || null, hash, salt, Date.now(), role)
   const userId = Number(info.lastInsertRowid)
   const { token } = createSession(userId)
   const user = stmts.findByUsername.get(username)
