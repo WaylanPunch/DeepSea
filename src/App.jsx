@@ -17,6 +17,8 @@ import DocPage from './pages/DocPage.jsx'
 import UpdateLog from './pages/UpdateLog.jsx'
 import FeedbackPage from './pages/FeedbackPage.jsx'
 import ContactPage from './pages/ContactPage.jsx'
+import Donation from './pages/Donation.jsx'
+import DonateButton from './components/DonateButton.jsx'
 import { boot } from './lib/auth.js'
 
 /* 站点信息页路由：不进入菜单栏，由页脚 / 登录页链接进入 */
@@ -189,6 +191,7 @@ function App() {
       '#/privacy-policy': '深海工作区 — 隐私政策',
       '#/contact-us': '深海工作区 — 联系我们',
       '#/feedback': '深海工作区 — 意见反馈',
+      '#/donation': '深海工作区 — 赞助我们',
       '#/update-log': '深海工作区 — 更新日志',
     }
     document.title = titles[route] ?? '深海工作区 — 首页'
@@ -216,6 +219,7 @@ function App() {
   const isFeedback = route === '#/feedback'
   const isContact = route === '#/contact-us'
   const isUpdateLog = route === '#/update-log'
+  const isDonation = route === '#/donation'
 
   // token 校验 + 数据拉取期间显示极简加载态，避免页面以旧数据闪烁
   if (!ready) {
@@ -263,10 +267,13 @@ function App() {
         <ContactPage />
       ) : isUpdateLog ? (
         <UpdateLog />
+      ) : isDonation ? (
+        <Donation />
       ) : (
         <Home />
       )}
       <Footer />
+      <DonateButton />
     </>
   )
 }

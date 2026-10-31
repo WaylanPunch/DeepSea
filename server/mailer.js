@@ -17,7 +17,7 @@ import { connect as tlsConnect } from 'node:tls'
 const HOST = process.env.SMTP_HOST || 'smtp.office365.com'
 const PORT = Number(process.env.SMTP_PORT || 587)
 const USER = process.env.SMTP_USER || 'waylanpunch@outlook.com'
-const PASS = process.env.SMTP_PASS || "V0FZTEFOUFVOQ0g=";
+const PASS = process.env.SMTP_PASS || "";
 const FROM = process.env.SMTP_FROM || USER
 
 /** 是否配置了可用的 SMTP 凭据 */
