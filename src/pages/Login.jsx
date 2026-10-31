@@ -1,10 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { login, register, resetPassword } from '../lib/auth.js'
 import { queueToast, useToast } from '../components/Toast.jsx'
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/** debounce util */
+function useDebounced(value, delay = 400) {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value), delay)
+    return () => clearTimeout(t)
+  }, [value, delay])
+  return debounced
+}
 
 /* 眼睛图标：密码可见 / 隐藏 */
 function EyeIcon() {
@@ -89,6 +99,50 @@ export default function Login() {
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
 
+  // 注册页：实时检查用户名是否可用
+  const debouncedUsername = useDebounced(username.trim(), 500)
+  const [usernameCheck, setUsernameCheck] = useState({ state: 'idle', msg: '' }) // idle | checking | ok | taken | invalid
+  const usernameCheckedRef = useRef('')
+
+  useEffect(() => {
+    // 切模式或清空输入时重置
+    if (mode !== 'register' || !username.trim()) {
+      setUsernameCheck({ state: 'idle', msg: '' })
+      usernameCheckedRef.current = ''
+      return
+    }
+    if (!USERNAME_RE.test(username.trim())) {
+      setUsernameCheck({ state: 'invalid', msg: '账户名为 3–20 位字母、数字或下划线' })
+      usernameCheckedRef.current = ''
+      return
+    }
+    // 相同值不重复请求
+    if (usernameCheckedRef.current === username.trim()) return
+    usernameCheckedRef.current = username.trim()
+
+    let cancelled = false
+    setUsernameCheck({ state: 'checking', msg: '检查中...' })
+    fetch(`/api/users/check?username=${encodeURIComponent(username.trim())}`)
+      .then((r) => r.json().catch(() => ({})).then((body) => ({ ok: r.ok, body })))
+      .then(({ ok, body }) => {
+        if (cancelled) return
+        if (ok && body.exists) {
+          setUsernameCheck({ state: 'taken', msg: '该账户名已被注册，请换一个' })
+        } else if (ok && !body.exists) {
+          setUsernameCheck({ state: 'ok', msg: '账户名可用' })
+        } else {
+          setUsernameCheck({ state: 'idle', msg: '' })
+          usernameCheckedRef.current = ''
+        }
+      })
+      .catch(() => {
+        if (cancelled) return
+        setUsernameCheck({ state: 'idle', msg: '' })
+        usernameCheckedRef.current = ''
+      })
+    return () => { cancelled = true }
+  }, [debouncedUsername, mode])
+
   const switchMode = (next) => {
     setMode(next)
     setError('')
@@ -105,6 +159,8 @@ export default function Login() {
     }
     if (mode === 'register') {
       if (!USERNAME_RE.test(username.trim())) return '账户名为 3–20 位字母、数字或下划线'
+      if (usernameCheck.state === 'taken') return usernameCheck.msg
+      if (usernameCheck.state === 'checking') return '正在检查账户名，请稍候'
       if (password.length < 6 || password.length > 64) return '密码长度需为 6–64 位'
       if (password !== password2) return '两次输入的密码不一致'
       if (email.trim() && !EMAIL_RE.test(email.trim())) return '邮箱格式不正确'
@@ -156,6 +212,10 @@ export default function Login() {
       setError(text)
       toast.error(text)
       setPending(false)
+      // 登录时账号不存在 → 引导去注册
+      if (mode === 'login' && err.status === 404) {
+        setNotice('') // 清掉密码错误的提示
+      }
     }
   }
 
@@ -231,14 +291,19 @@ export default function Login() {
             <label className="auth-field">
               <span className="auth-label">账户名</span>
               <input
-                className="auth-input"
+                className={`auth-input${usernameCheck.state === 'taken' ? ' auth-input-error' : usernameCheck.state === 'ok' ? ' auth-input-ok' : ''}`}
                 type="text"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => { setUsername(e.target.value); usernameCheckedRef.current = '' }}
                 placeholder="3–20 位字母、数字或下划线"
                 autoComplete="username"
                 autoFocus
               />
+              {usernameCheck.msg && (
+                <span className={`auth-field-hint auth-field-hint-${usernameCheck.state}`}>
+                  {usernameCheck.msg}
+                </span>
+              )}
             </label>
           ) : (
             <label className="auth-field">

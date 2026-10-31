@@ -138,12 +138,26 @@ async function handleLogin(req, res) {
     stmts.findByAccount.get(account, account) ??
     stmts.findByAccount.get(account, account.toLowerCase())
 
-  if (!user || !verifyPassword(password, user)) {
-    return sendJson(res, 401, { error: '账户或密码错误' })
+  if (!user) {
+    return sendJson(res, 404, { error: '账户不存在，请先注册' })
+  }
+  if (!verifyPassword(password, user)) {
+    return sendJson(res, 401, { error: '密码错误，请重试' })
   }
 
   const { token } = createSession(user.id)
   return sendJson(res, 200, { token, user: publicUser(user) })
+}
+
+/** GET /api/users/check?username=xxx — 检查用户名是否可用（注册页实时校验） */
+function handleCheckUsername(req, res) {
+  const url = new URL(req.url, 'http://localhost')
+  const username = (url.searchParams.get('username') || '').trim()
+  if (!USERNAME_RE.test(username)) {
+    return sendJson(res, 400, { error: '账户名为 3–20 位字母、数字或下划线' })
+  }
+  const exists = !!stmts.findByUsername.get(username)
+  return sendJson(res, 200, { exists })
 }
 
 function handleLogout(req, res) {
@@ -1374,6 +1388,7 @@ const server = createServer(async (req, res) => {
   try {
     if (pathname === '/api/register' && method === 'POST') return await handleRegister(req, res)
     if (pathname === '/api/login' && method === 'POST') return await handleLogin(req, res)
+    if (pathname === '/api/users/check' && method === 'GET') return handleCheckUsername(req, res)
     if (pathname === '/api/reset-password' && method === 'POST') return await handleResetPassword(req, res)
     if (pathname === '/api/feedback' && method === 'POST') return await handleFeedback(req, res)
     if (pathname === '/api/contact' && method === 'POST') return await handleContact(req, res)

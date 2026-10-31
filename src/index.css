@@ -2802,6 +2802,35 @@ body.nav-drawer-open {
   line-height: 1.5;
 }
 
+/* 注册用户名实时校验 */
+.auth-input-error {
+  border-color: var(--accent) !important;
+}
+
+.auth-input-ok {
+  border-color: var(--calm) !important;
+}
+
+.auth-field-hint {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.auth-field-hint-checking {
+  color: var(--ink-45);
+}
+
+.auth-field-hint-ok {
+  color: var(--calm);
+}
+
+.auth-field-hint-taken,
+.auth-field-hint-invalid {
+  color: var(--accent);
+}
+
 /* 同意条款复选框 */
 .auth-agree {
   display: flex;
